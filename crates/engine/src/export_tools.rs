@@ -1206,6 +1206,22 @@ fn formats(_: &mut Session, _: &Value) -> Result<Value> {
     ))
 }
 
+fn export_premiere_xml_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "export.premiereXml";
+    let seq = sequence_param(s, p, cmd)?;
+    let path_str = str_p(p, "path").map(expand_home).ok_or_else(|| bad(cmd, "need `path`"))?;
+    let rep = filmcraft_export::nle_export::write_premiere_xml(&s.project, seq, Path::new(&path_str)).map_err(|e| EngineError::Other(e.to_string()))?;
+    serde_json::to_value(&rep).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn export_vegas_edl_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "export.vegasEdl";
+    let seq = sequence_param(s, p, cmd)?;
+    let path_str = str_p(p, "path").map(expand_home).ok_or_else(|| bad(cmd, "need `path`"))?;
+    let rep = filmcraft_export::nle_export::write_vegas_edl(&s.project, seq, Path::new(&path_str)).map_err(|e| EngineError::Other(e.to_string()))?;
+    serde_json::to_value(&rep).map_err(|e| EngineError::Other(e.to_string()))
+}
+
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 
 fn spec(
@@ -1254,6 +1270,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("export.queue.move", "Reorder Queued Export", r#"{"id":id,"to":index?,"by":int?}"#, always, queue_move, true),
         spec("export.queue.clear", "Clear Finished Exports", r#"{"all":bool=false}"#, always, queue_clear, true),
         spec("export.quick", "Quick Export", r#"{"preset":str?,"path":str?,"wait":bool?, …settings params}"#, has_seq, quick, true),
+        spec("export.premiereXml", "Export Premiere / Resolve (.xml)", r#"{"path":str,"sequence":id?}"#, has_seq, export_premiere_xml_cmd, false),
+        spec("export.vegasEdl", "Export VEGAS Pro (.edl)", r#"{"path":str,"sequence":id?}"#, has_seq, export_vegas_edl_cmd, false),
     ]
 }
 

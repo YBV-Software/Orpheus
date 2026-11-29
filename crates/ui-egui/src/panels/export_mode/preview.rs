@@ -165,6 +165,19 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             child.label(egui::RichText::new(tlf!("Chapter {cur}/{total}…", cur = cur, total = total_cnt)).color(t.accent).size(11.5));
         }
     }
+
+    child.add_space(6.0);
+    let mut nle_xml_clicked = false;
+    let mut nle_edl_clicked = false;
+    child.horizontal_wrapped(|ui| {
+        let xml_btn = ui.add(egui::Button::new(tl!("Export Premiere / Resolve (.xml)")));
+        reg.add("export.premiereXml", xml_btn.rect, "Export Premiere / Resolve (.xml)");
+        nle_xml_clicked = xml_btn.clicked();
+
+        let edl_btn = ui.add(egui::Button::new(tl!("Export VEGAS Pro (.edl)")));
+        reg.add("export.vegasEdl", edl_btn.rect, "Export VEGAS Pro (.edl)");
+        nle_edl_clicked = edl_btn.clicked();
+    });
     // buttons
     let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
     let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
@@ -275,6 +288,52 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         } else {
             enqueue_chapters(app, start_dir);
         }
+    }
+    if nle_xml_clicked {
+        trigger_nle_export(app, seq_id, "export.premiereXml", "Premiere / Resolve XML", "xml");
+    }
+    if nle_edl_clicked {
+        trigger_nle_export(app, seq_id, "export.vegasEdl", "VEGAS Pro EDL", "edl");
+    }
+}
+
+fn trigger_nle_export(app: &mut FilmcraftApp, seq_id: filmcraft_engine::project::ItemId, cmd: &'static str, filter_label: &'static str, ext: &'static str) {
+    let raw_stem = if !app.ui.export.file_name.trim().is_empty() {
+        app.ui.export.file_name.trim().to_string()
+    } else {
+        app.session.project.item(seq_id).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into())
+    };
+    let stem = filmcraft_engine::export_tools::file_safe(&raw_stem);
+    let default_name = format!("{stem}.{ext}");
+    let run_export = move |app: &mut FilmcraftApp, path: String| match app.session.execute(cmd, json!({ "path": path, "sequence": seq_id.0 })) {
+        Ok(v) => {
+            let saved = v["path"].as_str().unwrap_or(&path);
+            let msg = match v["srtPath"].as_str() {
+                Some(srt) => format!("Saved {saved} + {srt}"),
+                None => format!("Saved {saved}"),
+            };
+            app.ui.status = msg.clone();
+            app.ui.ai_tools.push_toast(filter_label, msg, false);
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            app.ui.status = msg.clone();
+            app.ui.ai_tools.push_toast(filter_label, msg, true);
+        }
+    };
+    let dlg = crate::native_dialogs::FileDialog::save_as(filter_label, &[ext], &default_name);
+    if dlg.available(&app.hooks) {
+        app.pick_ui(dlg, move |app, paths| {
+            if let Some(p) = paths.into_iter().next() {
+                run_export(app, p);
+            }
+        });
+    } else {
+        let dir = {
+            let loc = filmcraft_engine::export_tools::expand_home(app.ui.export.location.trim());
+            if loc.is_empty() { filmcraft_engine::export_tools::default_export_dir(&app.session) } else { std::path::PathBuf::from(loc) }
+        };
+        run_export(app, dir.join(default_name).to_string_lossy().into_owned());
     }
 }
 

@@ -15,11 +15,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const DEFAULT_RELEASES_API_URL: &str = "https://api.github.com/repos/hertzwaG/Orpheus/releases/latest";
+pub const DEFAULT_RELEASES_API_URL: &str = "https://api.github.com/repos/YBV/Orpheus/releases/latest";
 pub const DEFAULT_UPDATE_URL: &str = DEFAULT_RELEASES_API_URL;
-pub const DEFAULT_RELEASES_PAGE_URL: &str = "https://github.com/hertzwaG/Orpheus/releases";
-pub const DEFAULT_LATEST_RELEASE_PAGE_URL: &str = "https://github.com/hertzwaG/Orpheus/releases/latest";
-pub const ORPHEUS_VERSION: &str = "1.0.12";
+pub const DEFAULT_RELEASES_PAGE_URL: &str = "https://github.com/YBV/Orpheus/releases";
+pub const DEFAULT_LATEST_RELEASE_PAGE_URL: &str = "https://github.com/YBV/Orpheus/releases/latest";
+pub const ORPHEUS_VERSION: &str = "1.0.13";
 
 const MAX_RELEASE_JSON_BYTES: u64 = 512 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
@@ -269,7 +269,7 @@ mod tests {
     fn github_release_json_extracts_windows_exe_asset_and_notes() {
         let payload = r#"{
             "tag_name": "v1.2.0",
-            "html_url": "https://github.com/hertzwaG/Orpheus/releases/tag/v1.2.0",
+            "html_url": "https://github.com/YBV/Orpheus/releases/tag/v1.2.0",
             "body": "Faster Vulkan Whisper + TikTok 50/50 split.",
             "assets": [
                 { "name": "orpheus-linux.AppImage", "browser_download_url": "https://example.com/orpheus.AppImage" },
@@ -283,7 +283,7 @@ mod tests {
 
         let setup_payload = r#"{
             "tag_name": "v1.3.0",
-            "html_url": "https://github.com/hertzwaG/Orpheus/releases/tag/v1.3.0",
+            "html_url": "https://github.com/YBV/Orpheus/releases/tag/v1.3.0",
             "body": "Inno Setup installer release.",
             "assets": [
                 { "name": "orpheus-v1.3.0-portable.exe", "browser_download_url": "https://example.com/portable.exe" },
@@ -305,16 +305,16 @@ mod tests {
     fn github_release_json_v101_matches_current_version_and_setup_exe() {
         let payload = r#"{
             "tag_name": "v1.0.1",
-            "html_url": "https://github.com/hertzwaG/Orpheus/releases/tag/v1.0.1",
+            "html_url": "https://github.com/YBV/Orpheus/releases/tag/v1.0.1",
             "body": "Orpheus v1.0.1 release.",
             "assets": [
-                { "name": "Orpheus-v1.0.1-Setup.exe", "browser_download_url": "https://github.com/hertzwaG/Orpheus/releases/download/v1.0.1/Orpheus-v1.0.1-Setup.exe" }
+                { "name": "Orpheus-v1.0.1-Setup.exe", "browser_download_url": "https://github.com/YBV/Orpheus/releases/download/v1.0.1/Orpheus-v1.0.1-Setup.exe" }
             ]
         }"#;
         let info = parse_github_release_json(payload).unwrap();
         assert_eq!(parse_semver(&info.tag_name), Some((1, 0, 1)));
         assert_eq!(info.version, "1.0.1");
         assert!(!is_newer_version("1.0.1", &info.version));
-        assert_eq!(info.download_url.as_deref(), Some("https://github.com/hertzwaG/Orpheus/releases/download/v1.0.1/Orpheus-v1.0.1-Setup.exe"));
+        assert_eq!(info.download_url.as_deref(), Some("https://github.com/YBV/Orpheus/releases/download/v1.0.1/Orpheus-v1.0.1-Setup.exe"));
     }
 }

@@ -21,6 +21,7 @@ mod deflate;
 mod job;
 mod mp3_out;
 mod mxf_out;
+pub mod nle_export;
 mod pace;
 mod pcm;
 mod pipeline;

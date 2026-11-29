@@ -9,15 +9,15 @@ window.YBV_SOFTWARE = [
     id: 'orpheus',
     icon: 'lyre',
     name: 'Orpheus',
-    version: 'v1.0.11',
+    version: 'v1.0.13',
     status: 'active',
     statusBadges: [{ label: 'Free Download', variant: 'active' }],
     featured: true,
     category: 'Pro Video Editor with Built-In AI',
-    installerFilename: 'Orpheus-v1.0.11-Setup.exe',
-    sha256: '71b4272127c06ea56e743747f893781f924e0c46ba5ef435ff030f430cacee4b',
-    releaseTagUrl: 'https://github.com/hertzwaG/Orpheus/releases/tag/v1.0.11',
-    fileMetaLine: 'Orpheus-v1.0.11-Setup.exe • 39 MB • Windows 10/11 64-bit • Free',
+    installerFilename: 'Orpheus-v1.0.13-Setup.exe',
+    sha256: 'c52c5c791329ca18235aceb4dc4bf9f0bf57de18c6609954b7823e7dea0f50ef',
+    releaseTagUrl: 'https://github.com/YBV/Orpheus/releases/tag/v1.0.13',
+    fileMetaLine: 'Orpheus-v1.0.13-Setup.exe • 39 MB • Windows 10/11 64-bit • Free',
     summaryHtml:
       'Turn raw clips into <strong class="hl-blue">Shorts</strong> or full videos in minutes. Everything runs on your PC with <strong class="hl-white">no accounts or limits</strong>.',
     description:
@@ -26,20 +26,21 @@ window.YBV_SOFTWARE = [
       { label: 'Local AI Subtitles' },
       { label: 'Smart 9:16 Framing' },
       { label: 'AI Silence Removal' },
-      { label: 'No Watermarks' }
+      { label: 'No Watermarks' },
+      { label: 'Premiere / Resolve / VEGAS Export' }
     ],
     downloadUrl:
-      'https://github.com/hertzwaG/Orpheus/releases/download/v1.0.11/Orpheus-v1.0.11-Setup.exe',
+      'https://github.com/YBV/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe',
     downloadLabel: 'Download for Windows',
-    downloadCtaVersion: 'Download Orpheus v1.0.11',
-    sourceUrl: 'https://github.com/hertzwaG/Orpheus',
+    downloadCtaVersion: 'Download Orpheus v1.0.13',
+    sourceUrl: 'https://github.com/YBV/Orpheus',
     sourceLabel: 'GitHub',
-    releasesUrl: 'https://github.com/hertzwaG/Orpheus/releases',
+    releasesUrl: 'https://github.com/YBV/Orpheus/releases',
     showSpecsButton: true,
     installSteps: [
       {
         step: '1',
-        title: 'Run Orpheus-v1.0.11-Setup.exe',
+        title: 'Run Orpheus-v1.0.13-Setup.exe',
         detail: 'Open the 39 MB installer and finish setup in a few seconds.'
       },
       {
@@ -56,13 +57,13 @@ window.YBV_SOFTWARE = [
     smartScreenNote:
       'Windows SmartScreen tip: Because Orpheus is an independent free desktop app, Windows may show a blue prompt on first run. Click "More info" and then "Run anyway" to install.',
     specs: [
-      { label: 'Version', value: 'v1.0.11' },
-      { label: 'Installer', value: 'Orpheus-v1.0.11-Setup.exe (39 MB)' },
-      { label: 'SHA-256', value: '71b4272127c06ea56e743747f893781f924e0c46ba5ef435ff030f430cacee4b' },
+      { label: 'Version', value: 'v1.0.13' },
+      { label: 'Installer', value: 'Orpheus-v1.0.13-Setup.exe (39 MB)' },
+      { label: 'SHA-256', value: 'c52c5c791329ca18235aceb4dc4bf9f0bf57de18c6609954b7823e7dea0f50ef' },
       { label: 'System', value: 'Windows 10 & Windows 11 (64-bit)' },
       { label: 'Local AI Subtitles', value: 'Whisper model downloaded once on first use, then 100% offline' },
       { label: 'Effects & Transitions', value: 'Live color grading, transitions, and visual looks' },
-      { label: 'Fast MP4 Export', value: 'Smooth, high-quality MP4 video output' },
+      { label: 'Export & Interchange', value: 'Fast MP4 video, plus Premiere / Resolve (.xml), VEGAS (.edl), and .srt captions' },
       { label: 'Price', value: '100% Free Windows software (no subscriptions)' }
     ],
     modes: [
@@ -161,7 +162,7 @@ window.YBV_SOFTWARE = [
       { label: '100% Offline' }
     ],
     downloadUrl: null,
-    sourceUrl: 'https://github.com/hertzwaG',
+    sourceUrl: 'https://github.com/YBV',
     sourceLabel: 'Follow Updates on GitHub',
     showSpecsButton: false
   }

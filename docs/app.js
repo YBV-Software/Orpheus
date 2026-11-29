@@ -590,18 +590,26 @@
       }
 
       if (dlChecksumBoxEl) {
+        dlChecksumBoxEl.hidden = false;
+        if (dlChecksumLinkEl && item.releaseTagUrl) {
+          dlChecksumLinkEl.setAttribute('href', item.releaseTagUrl);
+        }
         if (item.sha256) {
-          dlChecksumBoxEl.hidden = false;
           if (dlChecksumHashEl) dlChecksumHashEl.textContent = item.sha256;
-          if (dlChecksumLinkEl && item.releaseTagUrl) {
-            dlChecksumLinkEl.setAttribute('href', item.releaseTagUrl);
-          }
           if (dlChecksumCopyBtn) {
+            dlChecksumCopyBtn.hidden = false;
             dlChecksumCopyBtn.textContent = 'Copy';
             dlChecksumCopyBtn.setAttribute('data-copy-hash', item.sha256);
           }
         } else {
-          dlChecksumBoxEl.hidden = true;
+          if (dlChecksumHashEl) {
+            dlChecksumHashEl.textContent =
+              'Verify SHA-256 on GitHub Releases for ' + (item.version || 'this release');
+          }
+          if (dlChecksumCopyBtn) {
+            dlChecksumCopyBtn.hidden = true;
+            dlChecksumCopyBtn.setAttribute('data-copy-hash', '');
+          }
         }
       }
 
@@ -815,6 +823,81 @@
     }
   }
 
+  function setupProductsDropdown() {
+    const container = document.getElementById('nav-products');
+    const trigger = document.getElementById('nav-products-trigger');
+    const menu = document.getElementById('nav-products-menu');
+    if (!container || !trigger || !menu) return;
+
+    function setOpen(open) {
+      container.classList.toggle('is-open', open);
+      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    trigger.addEventListener('click', function (event) {
+      event.stopPropagation();
+      setOpen(!container.classList.contains('is-open'));
+    });
+
+    container.addEventListener('mouseenter', function () {
+      if (window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+        trigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    container.addEventListener('mouseleave', function () {
+      if (
+        !container.classList.contains('is-open') &&
+        window.matchMedia &&
+        window.matchMedia('(hover: hover) and (pointer: fine)').matches
+      ) {
+        trigger.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    document.addEventListener('click', function (event) {
+      if (!container.contains(event.target)) {
+        setOpen(false);
+      }
+    });
+
+    container.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger.focus();
+      }
+    });
+
+    const items = Array.prototype.slice.call(menu.querySelectorAll('[data-product-target]'));
+    items.forEach(function (link) {
+      link.addEventListener('click', function (event) {
+        event.preventDefault();
+        const productId = link.getAttribute('data-product-target');
+        setOpen(false);
+
+        const targetEl =
+          document.getElementById('app-card-' + productId) || document.getElementById('apps');
+        if (!targetEl) return;
+
+        const reduceMotion =
+          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        targetEl.scrollIntoView({
+          behavior: reduceMotion ? 'auto' : 'smooth',
+          block: 'center'
+        });
+
+        if (targetEl.id && targetEl.id.indexOf('app-card-') === 0) {
+          targetEl.classList.remove('software-card--spotlight');
+          void targetEl.offsetWidth;
+          targetEl.classList.add('software-card--spotlight');
+          setTimeout(function () {
+            targetEl.classList.remove('software-card--spotlight');
+          }, 2200);
+        }
+      });
+    });
+  }
+
   function init() {
     const flagship =
       softwareList.find(function (item) {
@@ -826,6 +909,7 @@
     setupDialogs(softwareList);
     setupScreenshotLightbox();
     setupApolloFloatPill();
+    setupProductsDropdown();
   }
 
   if (document.readyState === 'loading') {
