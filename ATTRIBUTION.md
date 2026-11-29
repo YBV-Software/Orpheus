@@ -34,6 +34,7 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `docs/assets/orpheus-creator-mode.jpg` | Orpheus contributors | Original work: Orpheus v1.0.10 Creator Mode screenshot with procedural demo media | MIT OR Apache-2.0 |
 | `docs/assets/orpheus-studio-mode.jpg` | Orpheus contributors | Original work: Orpheus v1.0.10 Studio Mode screenshot with procedural demo media | MIT OR Apache-2.0 |
 | `docs/assets/orpheus-import.jpg` | Orpheus contributors | Original work: Orpheus v1.0.10 Import screen screenshot with procedural demo media | MIT OR Apache-2.0 |
+| `docs/assets/orpheus-icon.svg` | Orpheus contributors | Original work: Orpheus emerald waveform vector icon for the product site | MIT OR Apache-2.0 |
 | `assets/home/creator_card_art.png` | Orpheus contributors | Original work | MIT OR Apache-2.0 |
 | `assets/home/studio_card_art.png` | Orpheus contributors | Original work | MIT OR Apache-2.0 |
 | `crates/ui-egui/assets/orpheus_logo.png` | Orpheus contributors | Original work | MIT OR Apache-2.0 |

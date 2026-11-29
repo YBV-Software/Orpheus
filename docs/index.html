@@ -3,934 +3,969 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#080B11">
-  <title>YBV Studio • Orpheus Video Editor for Windows</title>
+  <title>Orpheus v1.0.13 by YBV Software — Edit Video at Hardware Speed, 100% Offline</title>
   <meta
     name="description"
-    content="Free, offline Windows video editor with multi-track timeline, color grading, local AI subtitles, and zero watermarks."
+    content="Orpheus v1.0.13 by YBV Software: Free, offline Windows video editor with unlimited timeline length, Auto-Cut Silence, local Auto Subtitles, color grading, and seamless export to MP4, Premiere Pro, DaVinci Resolve, and VEGAS Pro."
   >
+  <meta name="theme-color" content="#050507">
   <link rel="canonical" href="https://ybv-software.github.io/Orpheus/">
+  <link rel="icon" type="image/svg+xml" href="assets/orpheus-icon.svg">
 
-  <!-- Open Graph / Discord / Social Previews -->
+  <!-- Open Graph Metadata -->
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="YBV Studio">
-  <meta property="og:title" content="YBV Studio • Orpheus Video Editor for Windows">
+  <meta property="og:site_name" content="YBV Software">
+  <meta property="og:url" content="https://ybv-software.github.io/Orpheus/">
+  <meta property="og:title" content="Orpheus v1.0.13 — Edit Video at Hardware Speed. 100% Offline.">
   <meta
     property="og:description"
-    content="Free, offline Windows video editor with multi-track timeline, color grading, local AI subtitles, and zero watermarks."
+    content="Free offline Windows video editor with Auto-Cut Silence, local Whisper subtitles, smart 9:16 vertical framing, and zero watermarks."
   >
-  <meta property="og:url" content="https://ybv-software.github.io/Orpheus/">
-  <meta property="og:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-home.jpg">
-  <meta property="og:image:alt" content="Orpheus v1.0.13 Home Screen showing Creator Mode and Studio Mode">
+  <meta property="og:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg">
+  <meta property="og:image:alt" content="Orpheus v1.0.13 Studio Mode showing multi-track timeline, local Auto Subtitles, and Auto-Cut Silence">
   <meta property="og:image:width" content="1024">
-  <meta property="og:image:height" content="628">
+  <meta property="og:image:height" content="625">
 
-  <!-- Twitter / X Card -->
+  <!-- Twitter Card Metadata -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="YBV Studio • Orpheus Video Editor for Windows">
+  <meta name="twitter:title" content="Orpheus v1.0.13 — Edit Video at Hardware Speed. 100% Offline.">
   <meta
     name="twitter:description"
-    content="Free, offline Windows video editor with multi-track timeline, color grading, local AI subtitles, and zero watermarks."
+    content="Free offline Windows video editor by YBV Software — Auto-Cut Silence, local Whisper subtitles, and seamless export to MP4, .xml, .edl, and .srt."
   >
-  <meta name="twitter:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-home.jpg">
-  <meta name="twitter:image:alt" content="Orpheus v1.0.13 Home Screen showing Creator Mode and Studio Mode">
+  <meta name="twitter:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg">
+  <meta name="twitter:image:alt" content="Orpheus v1.0.13 Studio Mode desktop workspace">
 
-  <!-- Structured Data (JSON-LD) for Search Engines & AI Recommendation Systems -->
+  <!-- Structured Data (SoftwareApplication Schema) -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "Organization",
-        "@id": "https://ybv-software.github.io/Orpheus/#organization",
-        "name": "YBV Software",
-        "url": "https://ybv-software.github.io/Orpheus/",
-        "sameAs": [
-          "https://github.com/YBV-Software",
-          "https://github.com/YBV-Software/Orpheus"
-        ],
-        "description": "Independent Windows desktop software studio building fast, free offline video editing software with built-in local AI tools."
-      },
-      {
-        "@type": "SoftwareApplication",
-        "@id": "https://ybv-software.github.io/Orpheus/#orpheus",
-        "name": "Orpheus",
-        "description": "Free, offline Windows desktop video editor by YBV Studio featuring multi-track timeline editing, live color grading, effects, and built-in local AI tools (Whisper auto-captions, silence removal, and smart 9:16 framing) with zero watermarks.",
-        "applicationCategory": "MultimediaApplication",
-        "applicationSubCategory": "Video Editor",
-        "operatingSystem": "Windows 10, Windows 11 (64-bit)",
-        "softwareVersion": "1.0.13",
-        "isAccessibleForFree": true,
-        "url": "https://ybv-software.github.io/Orpheus/",
-        "downloadUrl": "https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe",
-        "installUrl": "https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe",
-        "releaseNotes": "https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13",
-        "fileSize": "39 MB",
-        "author": {
-          "@id": "https://ybv-software.github.io/Orpheus/#organization"
-        },
-        "publisher": {
-          "@id": "https://ybv-software.github.io/Orpheus/#organization"
-        },
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        },
-        "featureList": [
-          "Multi-Track Studio Timeline with live color grading, effects, transitions, and fast watermark-free MP4 export",
-          "Local AI Subtitles via Whisper model downloaded once on first use, then 100% offline with zero cloud limits",
-          "Automatic AI Silence Removal to detect and cut dead air in one click",
-          "Smart 9:16 Vertical Framing that converts widescreen videos into Shorts, TikToks, and Reels",
-          "AI Prompt Editing to cut silences, add hooks, and style clips from plain text"
-        ],
-        "screenshot": [
-          "https://ybv-software.github.io/Orpheus/assets/orpheus-home.jpg",
-          "https://ybv-software.github.io/Orpheus/assets/orpheus-creator-mode.jpg",
-          "https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg",
-          "https://ybv-software.github.io/Orpheus/assets/orpheus-import.jpg"
-        ]
-      }
-    ]
+    "@type": "SoftwareApplication",
+    "name": "Orpheus",
+    "alternateName": "Orpheus Video Editor",
+    "applicationCategory": "MultimediaApplication",
+    "applicationSubCategory": "Video Editor",
+    "operatingSystem": "Windows 10, Windows 11 (64-bit)",
+    "softwareVersion": "1.0.13",
+    "fileSize": "39.05 MB",
+    "isAccessibleForFree": true,
+    "url": "https://ybv-software.github.io/Orpheus/",
+    "downloadUrl": "https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe",
+    "installUrl": "https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe",
+    "releaseNotes": "https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13",
+    "image": "https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg",
+    "screenshot": [
+      "https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg",
+      "https://ybv-software.github.io/Orpheus/assets/orpheus-creator-mode.jpg",
+      "https://ybv-software.github.io/Orpheus/assets/orpheus-import.jpg",
+      "https://ybv-software.github.io/Orpheus/assets/orpheus-home.jpg"
+    ],
+    "description": "Free, offline Windows video editor built by YBV Software with unlimited timeline length, automatic silence removal, local Whisper subtitles, color grading, and seamless export to MP4, Premiere Pro / DaVinci Resolve (.xml), VEGAS Pro (.edl), and .srt.",
+    "author": {
+      "@type": "Organization",
+      "name": "YBV Software",
+      "url": "https://ybv-software.github.io/",
+      "sameAs": [
+        "https://github.com/YBV-Software",
+        "https://github.com/YBV-Software/Orpheus"
+      ]
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
   }
   </script>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=Syne:wght@700;800&display=swap"
     rel="stylesheet"
   >
-  <link rel="stylesheet" href="styles.css?v=1.0.13">
+  <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Skip to main content</a>
+<body id="top">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
 
-  <!-- Sticky Glass Top Navigation -->
-  <header class="site-header">
-    <div class="container header-inner">
-      <div class="header-left">
-        <a class="brand-mark" href="https://ybv-software.github.io/" aria-label="YBV Studio Home" translate="no">
-          <span class="ybv-badge">YBV</span>
+  <!-- Ambient Field (Distinct Orpheus Emerald #10b981 + Warm Amber/Gold #f59e0b Identity) -->
+  <div class="ambient-field" aria-hidden="true">
+    <div class="ambient-bloom ambient-bloom--emerald"></div>
+    <div class="ambient-bloom ambient-bloom--amber"></div>
+    <div class="ambient-bloom ambient-bloom--emerald-deep"></div>
+    <div class="perspective-grid"></div>
+    <div class="ambient-grain"></div>
+  </div>
+
+  <!-- Top Navigation Bar (YBV Studio Badge + Orpheus Icon + Donations Popover) -->
+  <header class="topbar" id="topbar">
+    <div class="topbar__inner">
+      <div class="brand-cluster">
+        <a
+          href="https://ybv-software.github.io/"
+          class="ybv-back-link"
+          aria-label="Back to YBV Software Studio Hub"
+          title="YBV Software Hub"
+        >
+          <span class="studio-brand__mark">YBV</span>
         </a>
-
-        <div class="nav-products" id="nav-products">
-          <button
-            type="button"
-            class="nav-products__trigger"
-            id="nav-products-trigger"
-            aria-expanded="false"
-            aria-controls="nav-products-menu"
-            aria-haspopup="true"
-          >
-            <span>Products</span>
-            <svg
-              class="nav-products__chevron"
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4 6l4 4 4-4"/>
-            </svg>
-          </button>
-
-          <div
-            class="nav-products__menu"
-            id="nav-products-menu"
-            role="menu"
-            aria-labelledby="nav-products-trigger"
-          >
-            <a
-              class="nav-products__item"
-              href="#apps"
-              role="menuitem"
-              data-product-target="orpheus"
-            >
-              <span class="nav-products__item-top">
-                <strong class="nav-products__name">Orpheus</strong>
-                <span class="nav-products__pill nav-products__pill--blue mono">v1.0.13</span>
-              </span>
-              <span class="nav-products__desc">Local AI Video Editor</span>
-            </a>
-
-            <a
-              class="nav-products__item"
-              href="https://ybv-software.github.io/#apollo"
-              role="menuitem"
-              data-product-target="apollo"
-            >
-              <span class="nav-products__item-top">
-                <strong class="nav-products__name">Apollo</strong>
-                <span class="nav-products__pill nav-products__pill--amber">Coming Soon</span>
-              </span>
-              <span class="nav-products__desc">Local AI Photo Editor</span>
-            </a>
-          </div>
-        </div>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a href="#top" class="orpheus-brand" aria-label="Orpheus Video Editor Home">
+          <img src="assets/orpheus-icon.svg" alt="Orpheus Icon" width="26" height="26" class="orpheus-nav-icon">
+          <span class="orpheus-brand__name">Orpheus</span>
+          <span class="orpheus-brand__ver">v1.0.13</span>
+        </a>
       </div>
 
-      <nav class="site-nav" aria-label="Primary navigation">
-        <a class="site-nav__link" href="#screenshots">Screenshots</a>
-        <a class="site-nav__link" href="#apps">Apps</a>
-        <a class="site-nav__link" href="#features">Features</a>
-        <a class="site-nav__link" href="#how-it-works">How It Works</a>
+      <nav class="topbar__nav" aria-label="Orpheus Navigation">
+        <a href="#workspace" class="nav-item">Workspace</a>
+        <a href="#features" class="nav-item">Features</a>
+        <a href="#pipeline" class="nav-item">Export</a>
+        <a href="#faq" class="nav-item">Verify &amp; FAQ</a>
         <a
-          class="site-nav__link"
           href="https://github.com/YBV-Software/Orpheus"
+          class="nav-item nav-item--ext"
           target="_blank"
           rel="noopener noreferrer"
         >
-          GitHub
-        </a>
-        <a
-          class="btn btn--primary btn--sm site-nav__cta"
-          href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
-          data-download-app="orpheus"
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M2.5 12.75h11"/>
+          <span>GitHub</span>
+          <svg class="ico-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M5 11L11 5M11 5H6.5M11 5V9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <span>Download Orpheus</span>
         </a>
       </nav>
-    </div>
 
-    <!-- Compact Apollo Coming Soon Pill in Far-Right Margin of Sticky Navbar -->
-    <div
-      class="apollo-float"
-      id="apollo-float-pill"
-      role="region"
-      aria-label="Upcoming release: Apollo"
-    >
-      <button type="button" class="apollo-float__main" id="apollo-float-jump">
-        <span class="apollo-float__icon" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="4.25"/>
-            <path d="M12 2.75v2.5M12 18.75v2.5M2.75 12h2.5M18.75 12h2.5M5.46 5.46l1.77 1.77M16.77 16.77l1.77 1.77M18.54 5.46l-1.77 1.77M7.23 16.77l-1.77 1.77"/>
+      <div class="topbar__actions">
+        <div class="donations-anchor" id="donations-anchor">
+          <button
+            type="button"
+            class="btn btn--donate-nav"
+            id="donations-toggle"
+            aria-expanded="false"
+            aria-controls="donations-popover"
+            aria-haspopup="dialog"
+          >
+            <svg class="ico-xs" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 16.75C10 16.75 3.25 12.6 3.25 7.45C3.25 5.25 4.95 3.5 7.1 3.5C8.45 3.5 9.6 4.18 10 5.2C10.4 4.18 11.55 3.5 12.9 3.5C15.05 3.5 16.75 5.25 16.75 7.45C16.75 12.6 10 16.75 10 16.75Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Donations</span>
+          </button>
+
+          <!-- Anchored Dark-Glass Donations Popover -->
+          <div
+            class="donations-popover"
+            id="donations-popover"
+            role="dialog"
+            aria-labelledby="donations-title"
+            aria-modal="false"
+            hidden
+          >
+            <div class="donations-popover__head">
+              <div>
+                <span class="mono-label mono-label--amber">DIRECT SUPPORT VIA REVOLUT</span>
+                <h2 class="donations-popover__title" id="donations-title">Support Orpheus &amp; YBV</h2>
+              </div>
+              <button type="button" class="popover-close" id="donations-close" aria-label="Close donations popover">
+                <svg class="ico-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
+
+            <p class="donations-popover__copy">
+              Help keep Orpheus and future YBV desktop apps 100% free, offline, and watermark-free.
+            </p>
+
+            <!-- Local Inline SVG QR Code encoding https://revolut.me/yanismkbt (ISO/IEC 18004 v3-M) -->
+            <div class="qr-well">
+              <svg
+                class="qr-svg"
+                viewBox="0 0 37 37"
+                width="168"
+                height="168"
+                shape-rendering="crispEdges"
+                role="img"
+                aria-label="QR code for https://revolut.me/yanismkbt"
+              >
+                <rect width="37" height="37" fill="#ffffff"/>
+                <path fill="#050507" d="M4 4h7v1h-7zM12 4h8v1h-8zM21 4h4v1h-4zM26 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM12 5h1v1h-1zM14 5h1v1h-1zM16 5h2v1h-2zM20 5h2v1h-2zM24 5h1v1h-1zM26 5h1v1h-1zM32 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM13 6h3v1h-3zM20 6h1v1h-1zM22 6h1v1h-1zM24 6h1v1h-1zM26 6h1v1h-1zM28 6h3v1h-3zM32 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM12 7h1v1h-1zM14 7h2v1h-2zM18 7h2v1h-2zM21 7h1v1h-1zM23 7h1v1h-1zM26 7h1v1h-1zM28 7h3v1h-3zM32 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM14 8h1v1h-1zM18 8h1v1h-1zM20 8h4v1h-4zM26 8h1v1h-1zM28 8h3v1h-3zM32 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM13 9h1v1h-1zM15 9h3v1h-3zM19 9h3v1h-3zM23 9h2v1h-2zM26 9h1v1h-1zM32 9h1v1h-1zM4 10h7v1h-7zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM26 10h7v1h-7zM12 11h3v1h-3zM16 11h1v1h-1zM19 11h4v1h-4zM24 11h1v1h-1zM4 12h1v1h-1zM6 12h2v1h-2zM9 12h3v1h-3zM16 12h2v1h-2zM19 12h1v1h-1zM21 12h3v1h-3zM26 12h1v1h-1zM29 12h1v1h-1zM31 12h2v1h-2zM5 13h1v1h-1zM7 13h1v1h-1zM9 13h1v1h-1zM11 13h3v1h-3zM15 13h1v1h-1zM17 13h3v1h-3zM21 13h8v1h-8zM32 13h1v1h-1zM4 14h2v1h-2zM7 14h2v1h-2zM10 14h3v1h-3zM14 14h4v1h-4zM20 14h3v1h-3zM25 14h2v1h-2zM28 14h1v1h-1zM30 14h2v1h-2zM5 15h2v1h-2zM9 15h1v1h-1zM15 15h2v1h-2zM20 15h1v1h-1zM22 15h2v1h-2zM26 15h3v1h-3zM32 15h1v1h-1zM6 16h1v1h-1zM8 16h4v1h-4zM16 16h1v1h-1zM18 16h2v1h-2zM21 16h1v1h-1zM23 16h2v1h-2zM29 16h2v1h-2zM4 17h2v1h-2zM7 17h1v1h-1zM18 17h1v1h-1zM20 17h1v1h-1zM23 17h1v1h-1zM25 17h2v1h-2zM30 17h3v1h-3zM6 18h8v1h-8zM15 18h3v1h-3zM19 18h3v1h-3zM23 18h4v1h-4zM28 18h1v1h-1zM30 18h3v1h-3zM4 19h4v1h-4zM9 19h1v1h-1zM12 19h3v1h-3zM18 19h1v1h-1zM20 19h1v1h-1zM23 19h2v1h-2zM27 19h2v1h-2zM31 19h1v1h-1zM4 20h3v1h-3zM8 20h3v1h-3zM13 20h4v1h-4zM18 20h3v1h-3zM22 20h4v1h-4zM28 20h2v1h-2zM31 20h1v1h-1zM5 21h1v1h-1zM7 21h3v1h-3zM13 21h1v1h-1zM15 21h1v1h-1zM18 21h1v1h-1zM20 21h1v1h-1zM25 21h1v1h-1zM27 21h1v1h-1zM29 21h3v1h-3zM4 22h1v1h-1zM6 22h2v1h-2zM9 22h3v1h-3zM13 22h1v1h-1zM15 22h8v1h-8zM24 22h1v1h-1zM27 22h2v1h-2zM30 22h1v1h-1zM8 23h1v1h-1zM11 23h2v1h-2zM14 23h5v1h-5zM21 23h1v1h-1zM30 23h1v1h-1zM5 24h2v1h-2zM9 24h3v1h-3zM15 24h1v1h-1zM17 24h2v1h-2zM20 24h11v1h-11zM12 25h3v1h-3zM16 25h1v1h-1zM19 25h2v1h-2zM24 25h1v1h-1zM28 25h5v1h-5zM4 26h7v1h-7zM12 26h1v1h-1zM15 26h2v1h-2zM18 26h2v1h-2zM21 26h4v1h-4zM26 26h1v1h-1zM28 26h2v1h-2zM31 26h1v1h-1zM4 27h1v1h-1zM10 27h1v1h-1zM12 27h1v1h-1zM15 27h5v1h-5zM24 27h1v1h-1zM28 27h2v1h-2zM32 27h1v1h-1zM4 28h1v1h-1zM6 28h3v1h-3zM10 28h1v1h-1zM14 28h3v1h-3zM20 28h1v1h-1zM22 28h1v1h-1zM24 28h5v1h-5zM30 28h1v1h-1zM32 28h1v1h-1zM4 29h1v1h-1zM6 29h3v1h-3zM10 29h1v1h-1zM12 29h1v1h-1zM14 29h3v1h-3zM23 29h2v1h-2zM27 29h3v1h-3zM31 29h1v1h-1zM4 30h1v1h-1zM6 30h3v1h-3zM10 30h1v1h-1zM12 30h1v1h-1zM15 30h2v1h-2zM21 30h2v1h-2zM24 30h1v1h-1zM27 30h1v1h-1zM30 30h1v1h-1zM32 30h1v1h-1zM4 31h1v1h-1zM10 31h1v1h-1zM13 31h1v1h-1zM16 31h2v1h-2zM19 31h1v1h-1zM21 31h2v1h-2zM24 31h1v1h-1zM26 31h1v1h-1zM29 31h1v1h-1zM31 31h1v1h-1zM4 32h7v1h-7zM12 32h1v1h-1zM14 32h1v1h-1zM16 32h2v1h-2zM21 32h4v1h-4zM26 32h2v1h-2zM29 32h1v1h-1zM31 32h1v1h-1z"/>
+              </svg>
+            </div>
+
+            <div class="revolut-row">
+              <a
+                href="https://revolut.me/yanismkbt"
+                class="revolut-url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>revolut.me/yanismkbt</span>
+                <svg class="ico-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M5 11L11 5M11 5H6.5M11 5V9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </a>
+              <button type="button" class="btn-mini-copy" id="copy-revolut-btn" data-copy-text="https://revolut.me/yanismkbt">
+                Copy
+              </button>
+            </div>
+
+            <div class="goal-panel">
+              <div class="goal-panel__head">
+                <span class="goal-panel__title">Next YBV Tool: Free AI Website Generator</span>
+                <span class="goal-panel__amount" id="donation-goal-amount" data-goal-amount>€0 / €150</span>
+              </div>
+              <div
+                class="goal-track"
+                role="progressbar"
+                aria-label="Next YBV Tool: Free AI Website Generator funding progress"
+                aria-valuemin="0"
+                aria-valuemax="150"
+                aria-valuenow="0"
+                id="donation-goal-bar"
+              >
+                <div class="goal-track__fill" id="donation-goal-fill" data-goal-fill></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <a
+          href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
+          class="btn btn--primary btn--nav"
+        >
+          <svg class="ico-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M2.5 13h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-        </span>
-        <span class="apollo-float__label">
-          <strong>Apollo</strong> · Coming Soon
-        </span>
-      </button>
-      <button
-        type="button"
-        class="apollo-float__dismiss"
-        id="apollo-float-dismiss"
-        aria-label="Dismiss Apollo preview"
-        title="Dismiss"
-      >
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M4 4l8 8M12 4l-8 8"/>
-        </svg>
-      </button>
+          <span>Download</span>
+        </a>
+      </div>
     </div>
   </header>
 
-  <main id="main">
-    <!-- Hero Section -->
-    <section class="hero" id="top" aria-labelledby="hero-heading">
-      <div class="hero__media" aria-hidden="true">
-        <img
-          class="hero__backdrop"
-          src="assets/home_backdrop.png"
-          alt=""
-          width="1920"
-          height="1080"
-          fetchpriority="high"
-        >
-        <div class="hero__scrim"></div>
-      </div>
-
-      <div class="container hero__inner">
-        <div class="hero__top">
-          <div class="hero__brand-row">
-            <span class="ybv-badge ybv-badge--sm" translate="no">YBV</span>
-            <span class="hero__brand-text" translate="no">YBV Studio</span>
+  <!-- Wide 1360px Architectural Shell (Orpheus Product Rail + Main Content) -->
+  <div class="studio-shell">
+    <!-- Left Peripheral Orpheus Product Rail -->
+    <aside class="telemetry-rail" aria-label="Orpheus Release Details">
+      <div class="telemetry-rail__sticky">
+        <div class="rail-card">
+          <div class="rail-card__head">
+            <span class="pulse-dot pulse-dot--emerald" aria-hidden="true"></span>
+            <span>ORPHEUS BUILD</span>
           </div>
+          <div class="rail-kv">
+            <span class="rail-kv__k">VERSION</span>
+            <span class="rail-kv__v rail-kv__v--emerald">v1.0.13</span>
+          </div>
+          <div class="rail-kv">
+            <span class="rail-kv__k">OS</span>
+            <span class="rail-kv__v">Win 10/11</span>
+          </div>
+          <div class="rail-kv">
+            <span class="rail-kv__k">INSTALLER</span>
+            <span class="rail-kv__v">39.05 MB</span>
+          </div>
+          <div class="rail-kv">
+            <span class="rail-kv__k">WATERMARK</span>
+            <span class="rail-kv__v rail-kv__v--amber">None (0%)</span>
+          </div>
+        </div>
 
-          <h1 class="hero__title" id="hero-heading">
-            Professional <span class="hl-blue">Video Editing Software</span> powered by Local AI.
-          </h1>
-          <p class="hero__lead">
-            Multi-track timeline editing, color grading, and built-in <span class="hl-white">AI tools</span> — offline, free, and with <span class="hl-white">zero watermarks</span>.
-          </p>
+        <nav class="rail-nav" aria-label="Product Section Index">
+          <a href="#top" class="rail-nav__link is-active" data-section-link="top">
+            <span class="rail-nav__num">00</span>
+            <span>OVERVIEW</span>
+          </a>
+          <a href="#features" class="rail-nav__link" data-section-link="features">
+            <span class="rail-nav__num">01</span>
+            <span>FEATURES</span>
+          </a>
+          <a href="#pipeline" class="rail-nav__link" data-section-link="pipeline">
+            <span class="rail-nav__num">02</span>
+            <span>EXPORT</span>
+          </a>
+          <a href="#faq" class="rail-nav__link" data-section-link="faq">
+            <span class="rail-nav__num">03</span>
+            <span>VERIFY &amp; FAQ</span>
+          </a>
+        </nav>
 
-          <div class="hero__cta-group">
-            <div class="hero__actions">
-              <a
-                class="btn btn--primary btn--lg"
-                href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
-                data-download-app="orpheus"
-              >
-                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M2.5 12.75h11"/>
-                </svg>
-                <span>Download for Windows</span>
-              </a>
+        <a href="#trust-drawer" class="rail-integrity">
+          <span class="rail-integrity__label">SHA-256 VERIFIED</span>
+          <code class="rail-integrity__hash">599b6b0d…aa8b4</code>
+        </a>
+      </div>
+    </aside>
 
-              <a class="btn btn--secondary btn--lg" href="#screenshots">
-                <span>See Screenshots</span>
-              </a>
+    <!-- Main Orpheus Product Column -->
+    <main class="studio-main" id="main-content">
+      <!-- ===============================================================
+           HERO: Outcome-Led Orpheus Experience + Working Interactive Window
+           =============================================================== -->
+      <section class="hero" id="workspace" aria-labelledby="hero-heading">
+        <div class="hero__grid">
+          <!-- Left Column: Outcome Headline, Direct Installer CTA, Proof & Trust Drawer -->
+          <div class="hero__copy">
+            <div class="orpheus-badge-row">
+              <img src="assets/orpheus-icon.svg" alt="Orpheus Emblem" width="38" height="38" class="orpheus-badge-img">
+              <div class="orpheus-badge-meta">
+                <span class="orpheus-badge-meta__title">ORPHEUS <span class="badge-ver">v1.0.13</span></span>
+                <span class="orpheus-badge-meta__sub">WINDOWS 10/11 (64-BIT) • FREE &amp; WATERMARK-FREE</span>
+              </div>
             </div>
-            <span class="cta-file-meta">
-              Orpheus-v1.0.13-Setup.exe • 39 MB • Windows 10/11 64-bit • Free
-            </span>
-          </div>
-        </div>
 
-        <!-- Interactive App Preview Frame (Creator Mode vs. Studio Mode) -->
-        <div id="hero-app-preview">
-          <noscript>
-            <p class="section-subtitle">
-              Download <a href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe">Orpheus v1.0.13 for Windows (39 MB)</a>.
+            <h1 class="hero__title" id="hero-heading">
+              Edit video at hardware speed.
+              <span class="hero__accent">100% offline.</span>
+            </h1>
+
+            <p class="hero__subtitle">
+              Cut silent pauses automatically, generate accurate local subtitles, grade colors live, and export clean MP4s
+              or pro timelines straight on your PC—no subscriptions and no cloud uploads.
             </p>
-          </noscript>
-        </div>
-      </div>
-    </section>
 
-    <!-- Inside Orpheus: Real App Screenshots Gallery -->
-    <section class="section" id="screenshots" aria-labelledby="screenshots-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title" id="screenshots-heading">Inside Orpheus</h2>
-            <p class="section-subtitle">
-              Click any screenshot to inspect the full Windows interface.
-            </p>
+            <div class="hero__cta-wrap">
+              <div class="hero__cta-row">
+                <a
+                  href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
+                  class="btn btn--primary"
+                >
+                  <svg class="ico-sm" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <path d="M9 2.5v8.75m0 0L5.25 7.5M9 11.25l3.75-3.75M2.75 14.5h12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <span>Download Orpheus v1.0.13</span>
+                </a>
+
+                <a
+                  href="https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13"
+                  class="btn btn--secondary"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>Release Notes</span>
+                  <svg class="ico-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M5 11L11 5M11 5H6.5M11 5V9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </a>
+              </div>
+
+              <p class="cta-meta-line">
+                <span>Orpheus-v1.0.13-Setup.exe</span>
+                <span aria-hidden="true">•</span>
+                <span>40,946,089 bytes (39.05 MB)</span>
+                <span aria-hidden="true">•</span>
+                <span>Windows 10/11 x64</span>
+              </p>
+            </div>
+
+            <!-- Proof Strip -->
+            <div class="proof-strip" aria-label="Key Orpheus highlights">
+              <div class="proof-metric" data-spotlight>
+                <span class="proof-metric__val">Unlimited</span>
+                <span class="proof-metric__label">Timeline Length</span>
+              </div>
+              <div class="proof-metric" data-spotlight>
+                <span class="proof-metric__val">100% Offline</span>
+                <span class="proof-metric__label">Local AI</span>
+              </div>
+              <div class="proof-metric" data-spotlight>
+                <span class="proof-metric__val">Zero</span>
+                <span class="proof-metric__label">Watermarks</span>
+              </div>
+            </div>
+
+            <!-- Verify & Install Trust Drawer (Exclusive to Orpheus Product Page) -->
+            <div class="trust-drawer" id="trust-drawer">
+              <button
+                type="button"
+                class="trust-drawer__trigger"
+                id="trust-drawer-toggle"
+                aria-expanded="false"
+                aria-controls="trust-drawer-panel"
+              >
+                <span class="trust-drawer__left">
+                  <svg class="ico-sm trust-shield" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M10 2.25L3.75 4.9V9.6C3.75 13.75 6.4 16.95 10 18.15C13.6 16.95 16.25 13.75 16.25 9.6V4.9L10 2.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                    <path d="M7.25 10.1L9.15 12L12.95 8.15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <span>Verify &amp; Install Trust Drawer</span>
+                  <span class="trust-tag">SHA-256 • SmartScreen Guide</span>
+                </span>
+                <svg class="ico-xs trust-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+
+              <div class="trust-drawer__panel" id="trust-drawer-panel" hidden>
+                <div class="trust-block">
+                  <div class="trust-block__head">
+                    <span class="mono-label">SHA-256 • Orpheus-v1.0.13-Setup.exe (40,946,089 bytes)</span>
+                    <div class="trust-block__actions">
+                      <a
+                        href="https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13"
+                        class="inline-link"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        GitHub Release
+                      </a>
+                      <button
+                        type="button"
+                        class="btn-mini-copy"
+                        id="copy-sha256-btn"
+                        data-copy-text="599b6b0d552059712719bad319d8827d63f6b5524b30f8d3e65bb58e814aa8b4"
+                      >
+                        Copy SHA-256
+                      </button>
+                    </div>
+                  </div>
+                  <code class="sha-code">599b6b0d552059712719bad319d8827d63f6b5524b30f8d3e65bb58e814aa8b4</code>
+                </div>
+
+                <div class="trust-cols">
+                  <div class="trust-spec">
+                    <h2 class="trust-spec__title">System Requirements</h2>
+                    <ul class="trust-spec__list">
+                      <li><strong>OS:</strong> Windows 10 or Windows 11 (64-bit)</li>
+                      <li><strong>PC:</strong> Modern 4-core CPU • 8 GB RAM (16 GB for 4K)</li>
+                      <li><strong>GPU:</strong> Vulkan or DX12 for GPU subtitles (CPU mode included)</li>
+                      <li><strong>Offline:</strong> Works without internet once setup finishes</li>
+                    </ul>
+                  </div>
+
+                  <div class="trust-smartscreen">
+                    <h2 class="trust-spec__title">Windows SmartScreen Tip</h2>
+                    <p>
+                      Because Orpheus is an independent free binary without a paid corporate certificate, Windows may show
+                      <em>“Windows protected your PC”</em> on first run. Click <strong>More info</strong> → <strong>Run anyway</strong>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="screenshots-grid">
-          <figure class="shot-card">
-            <button
-              type="button"
-              class="shot-card__trigger"
-              data-lightbox-src="assets/orpheus-home.jpg"
-              data-lightbox-caption="Home Screen · Jump straight into Creator or Studio Mode"
-              data-lightbox-alt="Orpheus Home Screen showing Creator Mode, Studio Mode, and Recent Projects"
-            >
-              <div class="shot-window-bar">
-                <span class="shot-window-dots" aria-hidden="true">
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                </span>
-                <span class="shot-window-tag">Home Screen</span>
-                <span class="shot-window-zoom">Click to enlarge</span>
-              </div>
-              <div class="shot-card__media">
-                <img
-                  class="shot-card__img"
-                  src="assets/orpheus-home.jpg"
-                  alt="Orpheus Home Screen showing Creator Mode, Studio Mode, and Recent Projects"
-                  width="1024"
-                  height="628"
-                  loading="lazy"
-                >
-              </div>
-            </button>
-            <figcaption class="shot-card__caption">
-              <strong class="hl-white">Home Screen</strong> · Jump straight into Creator or Studio Mode
-            </figcaption>
-          </figure>
+          <!-- Right Column: Real Orpheus Desktop Window + Interactive Timeline Preview -->
+          <div class="hero__showcase">
+            <div class="app-window" data-spotlight>
+              <div class="app-window__chrome">
+                <div class="app-window__brand">
+                  <img
+                    src="assets/orpheus-icon.svg"
+                    alt="Orpheus Icon"
+                    width="22"
+                    height="22"
+                    class="app-window__icon"
+                  >
+                  <span class="app-window__title">Orpheus v1.0.13</span>
+                  <span class="app-window__sep" aria-hidden="true">—</span>
+                  <span class="app-window__file" id="window-file-label">Studio Mode • Main_Edit.orph</span>
+                </div>
 
-          <figure class="shot-card">
-            <button
-              type="button"
-              class="shot-card__trigger"
-              data-lightbox-src="assets/orpheus-creator-mode.jpg"
-              data-lightbox-caption="Creator Mode · Smart 9:16 framing, local AI subtitles, and prompt editing"
-              data-lightbox-alt="Orpheus Creator Mode showing AI prompt bar, smart 9:16 framing tools, local AI subtitles, and timeline"
-            >
-              <div class="shot-window-bar">
-                <span class="shot-window-dots" aria-hidden="true">
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                </span>
-                <span class="shot-window-tag">Creator Mode</span>
-                <span class="shot-window-zoom">Click to enlarge</span>
+                <div class="mode-tabs" role="tablist" aria-label="Orpheus Workspace Views">
+                  <button
+                    type="button"
+                    class="mode-tab is-active"
+                    role="tab"
+                    id="tab-studio"
+                    aria-selected="true"
+                    aria-controls="app-stage-panel"
+                    data-mode="studio"
+                  >
+                    Studio Mode
+                  </button>
+                  <button
+                    type="button"
+                    class="mode-tab"
+                    role="tab"
+                    id="tab-creator"
+                    aria-selected="false"
+                    aria-controls="app-stage-panel"
+                    data-mode="creator"
+                  >
+                    Creator Mode
+                  </button>
+                  <button
+                    type="button"
+                    class="mode-tab"
+                    role="tab"
+                    id="tab-import"
+                    aria-selected="false"
+                    aria-controls="app-stage-panel"
+                    data-mode="import"
+                  >
+                    Media Import
+                  </button>
+                  <button
+                    type="button"
+                    class="mode-tab mode-tab--icon"
+                    role="tab"
+                    id="tab-home"
+                    aria-selected="false"
+                    aria-controls="app-stage-panel"
+                    data-mode="home"
+                    aria-label="Orpheus Home Screen"
+                    title="Home Screen"
+                  >
+                    <svg class="ico-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M2.5 7.5L8 3L13.5 7.5V13.5H9.75V9.75H6.25V13.5H2.5V7.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                </div>
               </div>
-              <div class="shot-card__media">
-                <img
-                  class="shot-card__img"
-                  src="assets/orpheus-creator-mode.jpg"
-                  alt="Orpheus Creator Mode showing AI prompt bar, smart 9:16 framing tools, local AI subtitles, and timeline"
-                  width="1024"
-                  height="625"
-                  loading="lazy"
-                >
-              </div>
-            </button>
-            <figcaption class="shot-card__caption">
-              <strong class="hl-blue">Creator Mode</strong> · Smart 9:16 framing, local AI subtitles, and prompt editing
-            </figcaption>
-          </figure>
 
-          <figure class="shot-card">
-            <button
-              type="button"
-              class="shot-card__trigger"
-              data-lightbox-src="assets/orpheus-studio-mode.jpg"
-              data-lightbox-caption="Studio Mode · Multi-track timeline, color tools, and auto-cut silence"
-              data-lightbox-alt="Orpheus Studio Mode showing Project bin, Program monitor, AI Subtitles and Auto-Cut Silence inspector, and multi-track timeline"
-            >
-              <div class="shot-window-bar">
-                <span class="shot-window-dots" aria-hidden="true">
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                </span>
-                <span class="shot-window-tag">Studio Mode</span>
-                <span class="shot-window-zoom">Click to enlarge</span>
-              </div>
-              <div class="shot-card__media">
+              <div class="app-window__stage" id="app-stage-panel" role="tabpanel" aria-labelledby="tab-studio">
                 <img
-                  class="shot-card__img"
                   src="assets/orpheus-studio-mode.jpg"
-                  alt="Orpheus Studio Mode showing Project bin, Program monitor, AI Subtitles and Auto-Cut Silence inspector, and multi-track timeline"
+                  alt="Orpheus Studio Mode desktop workspace showing Project bin, Program monitor, local Auto Subtitles, Auto-Cut Silence controls, and multi-track timeline"
                   width="1024"
                   height="625"
-                  loading="lazy"
+                  fetchpriority="high"
+                  decoding="async"
+                  class="app-window__img"
+                  id="app-stage-img"
                 >
+                <div class="app-window__caption-overlay">
+                  <span class="stage-chip" id="stage-mode-chip">STUDIO MODE • MULTI-TRACK + LOCAL AI</span>
+                  <span class="stage-desc" id="stage-mode-desc">Real Windows screenshot — Auto Subtitles &amp; Auto-Cut Silence running locally</span>
+                </div>
               </div>
-            </button>
-            <figcaption class="shot-card__caption">
-              <strong class="hl-purple">Studio Mode</strong> · Multi-track timeline and color tools
-            </figcaption>
-          </figure>
 
-          <figure class="shot-card">
-            <button
-              type="button"
-              class="shot-card__trigger"
-              data-lightbox-src="assets/orpheus-import.jpg"
-              data-lightbox-caption="Quick Import · Drag in your clips or test right away with built-in demo footage"
-              data-lightbox-alt="Orpheus Import screen showing drag-and-drop file import and starter demo media"
-            >
-              <div class="shot-window-bar">
-                <span class="shot-window-dots" aria-hidden="true">
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                  <span class="shot-window-dot"></span>
-                </span>
-                <span class="shot-window-tag">Quick Import</span>
-                <span class="shot-window-zoom">Click to enlarge</span>
-              </div>
-              <div class="shot-card__media">
-                <img
-                  class="shot-card__img"
-                  src="assets/orpheus-import.jpg"
-                  alt="Orpheus Import screen showing drag-and-drop file import and starter demo media"
-                  width="1024"
-                  height="625"
-                  loading="lazy"
-                >
-              </div>
-            </button>
-            <figcaption class="shot-card__caption">
-              <strong class="hl-white">Quick Import</strong> · Drag in your clips or start with built-in demo media
-            </figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
+              <!-- Interactive Timeline Preview -->
+              <div class="scrubber-dock" aria-label="Interactive timeline preview">
+                <div class="scrubber-dock__top">
+                  <div class="scrubber-readout">
+                    <span class="scrubber-tc" id="scrubber-timecode">00:18:40</span>
+                    <span class="scrubber-state" id="scrubber-state-pill">SPEAKING</span>
+                  </div>
 
-    <!-- Feature Cards Grid (1 Short Sentence Each) -->
-    <section class="section" id="features" aria-labelledby="features-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title" id="features-heading">Built for fast everyday editing</h2>
-            <p class="section-subtitle">
-              Cut clips, add captions, and export on your own PC without monthly fees.
-            </p>
+                  <div class="scrubber-controls">
+                    <button
+                      type="button"
+                      class="silence-toggle is-active"
+                      id="silence-toggle"
+                      aria-pressed="true"
+                    >
+                      <span class="silence-toggle__dot" aria-hidden="true"></span>
+                      <span>Auto-Cut Silence: ON</span>
+                    </button>
+                    <span class="saved-metric" id="saved-metric">3 pauses removed</span>
+                  </div>
+                </div>
+
+                <div class="scrub-tracks" id="scrub-tracks">
+                  <div class="scrub-playhead" id="scrub-playhead" style="left: 35%;"></div>
+
+                  <div class="scrub-row">
+                    <span class="scrub-tag">Video</span>
+                    <div class="scrub-lane">
+                      <span class="seg seg--active" style="left: 0%; width: 17%;"></span>
+                      <span class="seg seg--silence" style="left: 17%; width: 9%;" title="Silent pause cut automatically"></span>
+                      <span class="seg seg--active" style="left: 26%; width: 22%;"></span>
+                      <span class="seg seg--silence" style="left: 48%; width: 11%;" title="Silent pause cut automatically"></span>
+                      <span class="seg seg--active" style="left: 59%; width: 18%;"></span>
+                      <span class="seg seg--silence" style="left: 77%; width: 8%;" title="Silent pause cut automatically"></span>
+                      <span class="seg seg--active" style="left: 85%; width: 15%;"></span>
+                    </div>
+                  </div>
+
+                  <div class="scrub-row">
+                    <span class="scrub-tag scrub-tag--srt">Subs</span>
+                    <div class="scrub-lane scrub-lane--srt">
+                      <span class="srt-block" style="left: 1%; width: 15%;">Intro</span>
+                      <span class="srt-block" style="left: 27%; width: 20%;">Main Story</span>
+                      <span class="srt-block" style="left: 60%; width: 16%;">Key Moments</span>
+                      <span class="srt-block" style="left: 86%; width: 13%;">Outro</span>
+                    </div>
+                  </div>
+
+                  <label class="sr-only" for="timeline-scrubber">Scrub sample timeline</label>
+                  <input
+                    type="range"
+                    id="timeline-scrubber"
+                    class="scrub-range"
+                    min="0"
+                    max="1000"
+                    value="350"
+                    aria-label="Scrub through sample edit timeline"
+                  >
+                </div>
+
+                <div class="scrubber-dock__bottom">
+                  <p class="live-caption" id="live-caption">
+                    <span class="live-caption__tag">Auto Subtitles</span>
+                    <span class="live-caption__text" id="live-caption-text">“Smooth scrubbing across long edits, podcasts, or quick clips.”</span>
+                  </p>
+                  <button type="button" class="cue-btn" id="next-cut-btn">
+                    Jump to Next Cut →
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           SECTION 01: CORE ORPHEUS FEATURES
+           =============================================================== -->
+      <section class="section" id="features" aria-labelledby="features-heading">
+        <div class="section-head">
+          <div class="section-head__eyebrow">
+            <span class="hud-index">01</span>
+            <span class="hud-sep">/</span>
+            <span>CORE CAPABILITIES</span>
+          </div>
+          <h2 class="section-title" id="features-heading">
+            Everything you need to cut, caption, and grade <span class="hl-emerald">without monthly fees.</span>
+          </h2>
         </div>
 
         <div class="features-grid">
-          <article class="feature-card">
-            <span class="feature-card__icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="4.5" y="2.25" width="11" height="15.5" rx="2"/>
-                <path d="M4.5 10.25h11"/>
-              </svg>
-            </span>
-            <h3 class="feature-card__title">Smart 9:16 Framing</h3>
-            <p class="feature-card__body">
-              Automatically converts widescreen videos into <strong class="hl-blue">vertical 9:16 format</strong>.
+          <article class="feature-card" data-spotlight>
+            <span class="feature-pill feature-pill--emerald">PACING</span>
+            <h3 class="feature-card__title">Auto-Cut Silence</h3>
+            <p class="feature-card__desc">
+              Detect and remove quiet pauses in one click with adjustable sensitivity, minimum pause length, and smooth breathing room padding.
             </p>
           </article>
 
-          <article class="feature-card">
-            <span class="feature-card__icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.25" y="4" width="15.5" height="12" rx="2.2"/>
-                <path d="M5.75 11.25h3.5M11.25 11.25h3M5.75 13.5h5.5"/>
-              </svg>
-            </span>
-            <h3 class="feature-card__title">Local AI Subtitles</h3>
-            <p class="feature-card__body">
-              Generates accurate captions <strong class="hl-white">offline with zero cloud limits</strong>.
+          <article class="feature-card" data-spotlight>
+            <span class="feature-pill feature-pill--amber">LOCAL WHISPER AI</span>
+            <h3 class="feature-card__title">Offline Auto Subtitles</h3>
+            <p class="feature-card__desc">
+              Generate accurate captions right on your GPU or CPU with Bold Pop-In, Reels, and Standard styles—zero cloud uploads or minute caps.
             </p>
           </article>
 
-          <article class="feature-card">
-            <span class="feature-card__icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3.25 5.5h13.5M3.25 10h8.5M3.25 14.5h11"/>
-                <circle cx="15" cy="10" r="1.75"/>
-              </svg>
-            </span>
-            <h3 class="feature-card__title">AI Prompt Editing</h3>
-            <p class="feature-card__body">
-              Type what you want and let the AI <strong class="hl-blue">cut silences, add hooks, and style clips</strong>.
+          <article class="feature-card" data-spotlight>
+            <span class="feature-pill feature-pill--emerald">CREATOR MODE</span>
+            <h3 class="feature-card__title">Smart 9:16 Vertical Framing</h3>
+            <p class="feature-card__desc">
+              Turn widescreen footage into vertical clips for Shorts, Reels, and TikTok with instant framing, hooks, and AI prompt shortcuts.
             </p>
           </article>
 
-          <article class="feature-card">
-            <span class="feature-card__icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.25" y="3.5" width="15.5" height="3.5" rx="1"/>
-                <rect x="2.25" y="9.25" width="11.5" height="3.5" rx="1"/>
-                <rect x="6.25" y="15" width="11.5" height="2" rx="1"/>
-              </svg>
-            </span>
-            <h3 class="feature-card__title">Effects &amp; Transitions</h3>
-            <p class="feature-card__body">
-              Apply <strong class="hl-purple">ready-made effects, filters, and transitions</strong> to your clips.
-            </p>
-          </article>
-
-          <article class="feature-card">
-            <span class="feature-card__icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10 2.5L3.75 5.25v4.5c0 4.2 2.65 7.3 6.25 8.5 3.6-1.2 6.25-4.3 6.25-8.5v-4.5L10 2.5z"/>
-                <path d="M7.5 10.25l1.75 1.75 3.5-3.75"/>
-              </svg>
-            </span>
-            <h3 class="feature-card__title">100% Free &amp; Private</h3>
-            <p class="feature-card__body">
-              Your videos stay on your computer with <strong class="hl-white">zero watermarks</strong> or monthly fees.
-            </p>
-          </article>
-
-          <article class="feature-card">
-            <span class="feature-card__icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10.75 2.75L4.5 11h5l-.75 6.25L15.5 9h-5l.25-6.25z"/>
-              </svg>
-            </span>
-            <h3 class="feature-card__title">Fast MP4 Export</h3>
-            <p class="feature-card__body">
-              Export <strong class="hl-blue">smooth, high-quality MP4 videos</strong> at full speed, or send timelines and captions to Premiere Pro / DaVinci Resolve (<span class="mono">.xml</span>), VEGAS Pro (<span class="mono">.edl</span>), and <span class="mono">.srt</span>.
+          <article class="feature-card" data-spotlight>
+            <span class="feature-pill feature-pill--amber">STUDIO MODE</span>
+            <h3 class="feature-card__title">Multi-Track &amp; Color Grading</h3>
+            <p class="feature-card__desc">
+              Edit unlimited-length multi-track timelines with live color grading, transitions, and responsive hardware-accelerated playback.
             </p>
           </article>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- How It Works (3 Crisp Steps) -->
-    <section class="section" id="how-it-works" aria-labelledby="how-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title" id="how-heading">How It Works</h2>
-            <p class="section-subtitle">
-              From download to finished video in three quick steps.
-            </p>
+      <!-- ===============================================================
+           SECTION 02: INTERACTIVE EXPORT PIPELINE DIAGRAM
+           =============================================================== -->
+      <section class="section" id="pipeline" aria-labelledby="pipeline-heading">
+        <div class="section-head">
+          <div class="section-head__eyebrow">
+            <span class="hud-index">02</span>
+            <span class="hud-sep">/</span>
+            <span>SEAMLESS EXPORT PIPELINE</span>
           </div>
-          <a
-            class="btn btn--primary"
-            href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
-            data-download-app="orpheus"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M2.5 12.75h11"/>
-            </svg>
-            <span>Download Orpheus v1.0.13</span>
-          </a>
+          <h2 class="section-title" id="pipeline-heading">
+            Finish in Orpheus, or <span class="hl-amber">hand off to your favorite editor.</span>
+          </h2>
         </div>
 
-        <ol class="steps-grid">
-          <li class="step-card">
-            <span class="step-card__num">1</span>
-            <h3 class="step-card__title">Install in seconds</h3>
-            <p class="step-card__desc">
-              Run the <strong class="hl-white">39 MB Windows installer</strong>. No accounts or license keys needed.
+        <article class="pipeline-card" data-spotlight>
+          <div class="pipeline-card__header">
+            <p class="pipeline-card__sub">
+              Click any destination node below to preview the exact file Orpheus generates and how quickly it opens in your editing workflow.
             </p>
-          </li>
-          <li class="step-card">
-            <span class="step-card__num">2</span>
-            <h3 class="step-card__title">Pick your mode</h3>
-            <p class="step-card__desc">
-              Use <strong class="hl-blue">Creator Mode</strong> for quick Shorts, or <strong class="hl-purple">Studio Mode</strong> for full timeline editing.
-            </p>
-          </li>
-          <li class="step-card">
-            <span class="step-card__num">3</span>
-            <h3 class="step-card__title">Edit and export</h3>
-            <p class="step-card__desc">
-              Add <strong class="hl-white">auto subtitles</strong>, cut your clips, and save watermark-free MP4s.
-            </p>
-          </li>
-        </ol>
-      </div>
-    </section>
-
-    <!-- Desktop Apps Catalog (Rendered from docs/projects.js) -->
-    <section class="section" id="apps" aria-labelledby="apps-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title" id="apps-heading">Desktop Apps</h2>
-            <p class="section-subtitle">
-              Free Windows software made by YBV Studio.
-            </p>
+            <span class="pipeline-hint">CLICK A FORMAT TO PREVIEW</span>
           </div>
-        </div>
 
-        <div class="catalog-grid" id="software-catalog-grid"></div>
-      </div>
-    </section>
+          <div class="pipeline-diagram">
+            <!-- Left Source Node -->
+            <div class="pipe-node pipe-node--source">
+              <div class="pipe-node__head">
+                <img src="assets/orpheus-icon.svg" alt="" width="28" height="28" aria-hidden="true">
+                <div>
+                  <span class="pipe-node__kicker">YOUR PROJECT</span>
+                  <strong class="pipe-node__name">Orpheus Timeline</strong>
+                </div>
+              </div>
+              <ul class="pipe-node__tags">
+                <li><span class="tag-dot tag-dot--emerald"></span>Auto-Cut Silence</li>
+                <li><span class="tag-dot tag-dot--amber"></span>Auto Subtitles</li>
+                <li><span class="tag-dot tag-dot--emerald"></span>Multi-Track Edits</li>
+              </ul>
+            </div>
 
-    <!-- System Requirements & FAQ Accordion -->
-    <section class="section" id="faq" aria-labelledby="faq-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title" id="faq-heading">System Requirements &amp; FAQ</h2>
-            <p class="section-subtitle">
-              Quick answers before you install Orpheus on your PC.
-            </p>
+            <!-- Wire 1 -->
+            <div class="pipe-wire" aria-hidden="true">
+              <svg viewBox="0 0 96 40" fill="none" preserveAspectRatio="none">
+                <path d="M0 20 H96" stroke="rgba(52,211,153,0.48)" stroke-width="1.5" stroke-dasharray="4 4"/>
+                <circle class="pipe-pulse" cx="48" cy="20" r="3.5" fill="#34d399"/>
+              </svg>
+            </div>
+
+            <!-- Center Engine Node -->
+            <div class="pipe-node pipe-node--engine">
+              <span class="pipe-node__kicker">LOCAL EXPORT ENGINE</span>
+              <strong class="pipe-node__name">Native Exporter</strong>
+              <p class="pipe-node__meta">Preserves every cut and subtitle cleanly—zero quality loss, zero watermarks, zero waiting.</p>
+              <div class="engine-badges">
+                <span>100% OFFLINE</span>
+                <span>NO WATERMARKS</span>
+              </div>
+            </div>
+
+            <!-- Wire 2 (4-Way Bus) -->
+            <div class="pipe-wire pipe-wire--fan" aria-hidden="true">
+              <svg viewBox="0 0 96 220" fill="none" preserveAspectRatio="none">
+                <path d="M0 110 C42 110, 48 28, 96 28" stroke="rgba(52,211,153,0.48)" stroke-width="1.5"/>
+                <path d="M0 110 C42 110, 48 82, 96 82" stroke="rgba(245,158,11,0.45)" stroke-width="1.5"/>
+                <path d="M0 110 C42 110, 48 138, 96 138" stroke="rgba(251,191,36,0.42)" stroke-width="1.5"/>
+                <path d="M0 110 C42 110, 48 192, 96 192" stroke="rgba(16,185,129,0.52)" stroke-width="1.5"/>
+              </svg>
+            </div>
+
+            <!-- Right Interactive Target Nodes -->
+            <div class="pipe-targets" role="tablist" aria-label="Orpheus Export Formats">
+              <button
+                type="button"
+                class="target-node is-active"
+                role="tab"
+                id="target-xml"
+                aria-selected="true"
+                aria-controls="pipeline-inspector"
+                data-export="xml"
+              >
+                <span class="target-node__ext target-node__ext--emerald">.xml</span>
+                <span class="target-node__info">
+                  <strong>Premiere Pro &amp; DaVinci Resolve</strong>
+                  <span>Open your cut timeline directly in Premiere or Resolve with all cuts intact.</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="target-node"
+                role="tab"
+                id="target-edl"
+                aria-selected="false"
+                aria-controls="pipeline-inspector"
+                data-export="edl"
+              >
+                <span class="target-node__ext target-node__ext--amber">.edl</span>
+                <span class="target-node__info">
+                  <strong>VEGAS Pro</strong>
+                  <span>Transfer your timeline edits cleanly into VEGAS Pro in one click.</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="target-node"
+                role="tab"
+                id="target-srt"
+                aria-selected="false"
+                aria-controls="pipeline-inspector"
+                data-export="srt"
+              >
+                <span class="target-node__ext target-node__ext--gold">.srt</span>
+                <span class="target-node__info">
+                  <strong>Subtitles</strong>
+                  <span>Ready-to-use subtitle files generated locally from your audio.</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="target-node"
+                role="tab"
+                id="target-mp4"
+                aria-selected="false"
+                aria-controls="pipeline-inspector"
+                data-export="mp4"
+              >
+                <span class="target-node__ext target-node__ext--emerald">.mp4</span>
+                <span class="target-node__info">
+                  <strong>Direct Video</strong>
+                  <span>Fast, hardware-accelerated video export ready for upload.</span>
+                </span>
+              </button>
+            </div>
           </div>
+
+          <div class="pipeline-inspector" id="pipeline-inspector" role="tabpanel" aria-labelledby="target-xml">
+            <div class="inspector-code">
+              <div class="inspector-code__bar">
+                <span class="mono-label" id="inspector-filename">my_video_cuts.xml</span>
+                <span class="inspector-spec" id="inspector-spec">PREMIERE PRO &amp; DAVINCI RESOLVE</span>
+              </div>
+              <pre class="inspector-pre"><code id="inspector-snippet">&lt;xmeml version="4"&gt;
+  &lt;sequence id="orpheus-edit-01"&gt;
+    &lt;name&gt;Main_Video_AutoCut&lt;/name&gt;
+    &lt;rate&gt;&lt;timebase&gt;60&lt;/timebase&gt;&lt;/rate&gt;
+    &lt;clipitem id="clip-001"&gt;
+      &lt;start&gt;0&lt;/start&gt;&lt;end&gt;14820&lt;/end&gt; &lt;!-- silent pauses removed --&gt;
+    &lt;/clipitem&gt;
+  &lt;/sequence&gt;
+&lt;/xmeml&gt;</code></pre>
+            </div>
+
+            <div class="inspector-workflow">
+              <span class="mono-label mono-label--amber">HOW IT WORKS</span>
+              <h3 class="inspector-workflow__title" id="inspector-title">Premiere Pro &amp; DaVinci Resolve (.xml)</h3>
+              <p class="inspector-workflow__desc" id="inspector-desc">
+                Open your cut timeline directly in Premiere or Resolve with all cuts intact—no need to re-render or duplicate your original video files.
+              </p>
+              <ol class="inspector-steps" id="inspector-steps">
+                <li>Use Auto-Cut Silence and Auto Subtitles inside Orpheus.</li>
+                <li>Click <strong>Export → Premiere / Resolve (.xml)</strong> to save in under a second.</li>
+                <li>Import the <code>.xml</code> file in Premiere Pro or Resolve to continue polishing.</li>
+              </ol>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- ===============================================================
+           SECTION 03: FAQ & CHANGELOG (v1.0.13)
+           =============================================================== -->
+      <section class="section" id="faq" aria-labelledby="faq-heading">
+        <div class="section-head section-head--compact">
+          <div class="section-head__eyebrow">
+            <span class="hud-index">03</span>
+            <span class="hud-sep">/</span>
+            <span>VERIFY, FAQ &amp; RELEASE NOTES</span>
+          </div>
+          <h2 class="section-title section-title--sm" id="faq-heading">
+            Common Questions &amp; <span class="hl-emerald">v1.0.13</span> Changelog
+          </h2>
         </div>
 
-        <div class="req-faq-grid">
-          <aside class="req-card" aria-labelledby="req-card-heading">
-            <h3 class="req-card__title" id="req-card-heading">Windows Specs</h3>
-            <p class="req-card__sub">Runs fast on regular laptops and desktop PCs.</p>
-            <dl class="req-list">
-              <div class="req-row">
-                <dt>Windows</dt>
-                <dd>Windows 10 or Windows 11 (64-bit)</dd>
-              </div>
-              <div class="req-row">
-                <dt>Processor</dt>
-                <dd>Any modern 4-core Intel or AMD CPU</dd>
-              </div>
-              <div class="req-row">
-                <dt>Memory</dt>
-                <dd>8 GB RAM (16 GB for 4K video)</dd>
-              </div>
-              <div class="req-row">
-                <dt>Graphics</dt>
-                <dd>Vulkan or DirectX 12 graphics card</dd>
-              </div>
-              <div class="req-row">
-                <dt>Installer</dt>
-                <dd class="mono">39 MB (Orpheus-v1.0.13-Setup.exe)</dd>
-              </div>
-              <div class="req-row">
-                <dt>Internet</dt>
-                <dd>Not required. Works offline.</dd>
-              </div>
-            </dl>
-          </aside>
-
-          <div class="faq-stack">
+        <div class="faq-changelog-grid">
+          <div class="faq-list">
             <details class="faq-item" open>
-              <summary class="faq-question">
-                <span>Is Orpheus really free?</span>
-                <span class="faq-question__icon" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                    <path d="M8 3v10M3 8h10"/>
-                  </svg>
-                </span>
+              <summary class="faq-summary">
+                <span>Why does Windows show “Windows protected your PC”?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
               </summary>
-              <p class="faq-answer">
-                Yes. Orpheus is 100% free Windows software with no subscriptions, no watermarks, and no locked features.
-              </p>
+              <div class="faq-body">
+                <p>
+                  Windows SmartScreen shows this standard notice for independent free apps without a paid corporate certificate.
+                  Verify the SHA-256 checksum (<code>599b6b0d…14aa8b4</code>) against GitHub Releases, then click
+                  <strong>More info → Run anyway</strong> to install.
+                </p>
+              </div>
             </details>
 
             <details class="faq-item">
-              <summary class="faq-question">
-                <span>Does it need an internet connection?</span>
-                <span class="faq-question__icon" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                    <path d="M8 3v10M3 8h10"/>
-                  </svg>
-                </span>
+              <summary class="faq-summary">
+                <span>What PC specs are needed for local Auto Subtitles?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
               </summary>
-              <p class="faq-answer">
-                No. Editing, vertical 9:16 layouts, color grading, and auto subtitles all run offline on your PC.
-              </p>
+              <div class="faq-body">
+                <p>
+                  Any modern 4-core Windows 10 or Windows 11 (64-bit) PC with 8 GB RAM (16 GB recommended for 4K).
+                  Vulkan/DX12 GPUs accelerate Whisper transcription, and CPU compatibility mode works on laptops without a dedicated GPU.
+                  The speech model downloads once on first use, then runs 100% offline.
+                </p>
+              </div>
             </details>
 
             <details class="faq-item">
-              <summary class="faq-question">
-                <span>How do the local AI features work in a 39 MB installer?</span>
-                <span class="faq-question__icon" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                    <path d="M8 3v10M3 8h10"/>
-                  </svg>
-                </span>
+              <summary class="faq-summary">
+                <span>How do I open my Orpheus cuts in Premiere Pro, DaVinci Resolve, or VEGAS Pro?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
               </summary>
-              <p class="faq-answer">
-                The Orpheus installer is lightweight (39 MB) so it downloads fast. Built-in tools like silence removal and 9:16 framing work immediately, while the compact local speech-to-text model (Whisper) is downloaded once on first use and stored locally — after that, everything runs 100% offline with no internet or cloud limits.
-              </p>
+              <div class="faq-body">
+                <p>
+                  Open <strong>Export</strong> inside Orpheus and choose <code>.xml</code> (Premiere Pro &amp; DaVinci Resolve),
+                  <code>.edl</code> (VEGAS Pro), or <code>.srt</code> (Subtitles). Import that lightweight file into your editor—it links directly to your original video files with all cuts intact.
+                </p>
+              </div>
             </details>
 
             <details class="faq-item">
-              <summary class="faq-question">
-                <span>Why does Windows SmartScreen show a prompt?</span>
-                <span class="faq-question__icon" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                    <path d="M8 3v10M3 8h10"/>
-                  </svg>
-                </span>
+              <summary class="faq-summary">
+                <span>Is Orpheus really free, private, and watermark-free?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
               </summary>
-              <p class="faq-answer">
-                Independent free apps without a paid corporate certificate show a standard Windows notice. Click <strong class="hl-white">More info</strong> and then <strong class="hl-white">Run anyway</strong> to install.
-              </p>
+              <div class="faq-body">
+                <p>
+                  Yes. Orpheus is <strong>100% free</strong> with zero subscriptions, zero export watermarks, and no account required.
+                  All editing, silence detection, subtitles, and rendering run locally on your own computer.
+                </p>
+              </div>
             </details>
           </div>
-        </div>
-      </div>
-    </section>
-  </main>
 
-  <!-- Footer -->
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <span class="ybv-badge" translate="no">YBV</span>
-        <div class="footer-brand__text">
-          <span class="footer-brand__title" translate="no">YBV Studio</span>
-          <span class="footer-brand__note">
-            Fast, free Windows software that runs offline on your PC.
-          </span>
-        </div>
-      </div>
+          <aside class="changelog-card" aria-labelledby="changelog-heading">
+            <div class="changelog-card__head">
+              <div>
+                <span class="mono-label mono-label--amber">CURRENT RELEASE</span>
+                <h3 class="changelog-card__title" id="changelog-heading">Orpheus v1.0.13</h3>
+              </div>
+              <a
+                href="https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13"
+                class="inline-link"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                GitHub Tag ↗
+              </a>
+            </div>
 
-      <ul class="footer-links" aria-label="Studio links">
-        <li>
-          <a
-            href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
-            data-download-app="orpheus"
-          >
-            Download Orpheus v1.0.13
-          </a>
-        </li>
-        <li>
-          <a
-            href="https://github.com/YBV-Software/Orpheus/releases"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub Releases
-          </a>
-        </li>
-        <li>
-          <a
-            href="https://github.com/YBV-Software/Orpheus"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub
-          </a>
-        </li>
-        <li>
-          <a
-            href="https://github.com/YBV-Software/Orpheus/issues"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Report a Bug / Contact
-          </a>
-        </li>
-      </ul>
-    </div>
-  </footer>
+            <ul class="changelog-list">
+              <li>
+                <span class="cl-tag cl-tag--emerald">TIMELINE</span>
+                <span>Fast native editing with unlimited timeline length for short clips, podcasts, tutorials, and long-form videos.</span>
+              </li>
+              <li>
+                <span class="cl-tag cl-tag--amber">LOCAL AI</span>
+                <span>Offline Auto Subtitles with GPU / CPU selector and Bold Pop-In, Reels, and Standard caption styles.</span>
+              </li>
+              <li>
+                <span class="cl-tag cl-tag--emerald">PACING</span>
+                <span>One-click Auto-Cut Silence with configurable threshold, minimum pause length, and cut padding.</span>
+              </li>
+              <li>
+                <span class="cl-tag cl-tag--amber">EXPORT</span>
+                <span>Watermark-free MP4 rendering plus seamless <code>.xml</code>, <code>.edl</code>, and <code>.srt</code> export.</span>
+              </li>
+            </ul>
 
-  <!-- Full-Resolution Screenshot Lightbox Modal -->
-  <dialog
-    class="lightbox-dialog"
-    id="screenshot-lightbox"
-    aria-labelledby="lightbox-caption"
-  >
-    <div class="lightbox-dialog__bar">
-      <div class="studio-dialog__brand">
-        <span class="ybv-badge ybv-badge--sm" translate="no">YBV</span>
-        <span class="lightbox-dialog__caption" id="lightbox-caption">Orpheus Screenshot</span>
-      </div>
-      <div class="lightbox-dialog__controls">
-        <button type="button" class="lightbox-nav-btn" id="lightbox-prev" aria-label="Previous screenshot">
-          Prev
-        </button>
-        <button type="button" class="lightbox-nav-btn" id="lightbox-next" aria-label="Next screenshot">
-          Next
-        </button>
-        <button
-          type="button"
-          class="icon-close-btn"
-          id="lightbox-close"
-          aria-label="Close screenshot preview"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8"/>
-          </svg>
-        </button>
-      </div>
-    </div>
-    <div class="lightbox-dialog__stage">
-      <img
-        class="lightbox-dialog__img"
-        id="lightbox-img"
-        src="assets/orpheus-home.jpg"
-        alt="Orpheus screenshot preview"
-      >
-    </div>
-  </dialog>
-
-  <!-- Friendly Download Assistant Modal -->
-  <dialog
-    class="studio-dialog"
-    id="download-helper-dialog"
-    aria-labelledby="dl-dialog-title"
-    aria-describedby="dl-dialog-subtitle"
-  >
-    <div class="studio-dialog__header">
-      <div class="studio-dialog__brand">
-        <span class="ybv-badge" translate="no">YBV</span>
-        <div>
-          <h2 class="studio-dialog__title" id="dl-dialog-title">Downloading Orpheus v1.0.13…</h2>
-          <p class="studio-dialog__subtitle mono" id="dl-dialog-subtitle">
-            Orpheus-v1.0.13-Setup.exe • 39 MB • Windows 10/11 64-bit • Free
-          </p>
-        </div>
-      </div>
-      <button
-        type="button"
-        class="icon-close-btn"
-        id="dl-dialog-close"
-        aria-label="Close download dialog"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M4 4l8 8M12 4l-8 8"/>
-        </svg>
-      </button>
-    </div>
-
-    <div class="studio-dialog__body">
-      <div class="download-fallback-box">
-        <span>Didn’t start yet?</span>
-        <span>
-          <a
-            id="dl-direct-link"
-            href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
-          >
-            Orpheus-v1.0.13-Setup.exe
-          </a>
-          ·
-          <a
-            id="dl-releases-link"
-            href="https://github.com/YBV-Software/Orpheus/releases"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub Releases
-          </a>
-        </span>
-      </div>
-
-      <ol class="dialog-steps" id="dl-steps-list"></ol>
-
-      <div class="checksum-box" id="dl-checksum-box">
-        <div class="checksum-box__top">
-          <span class="mono">Release Integrity (SHA-256)</span>
-          <span class="checksum-box__actions">
             <a
-              class="checksum-box__link"
-              id="dl-checksum-link"
-              href="https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13"
-              target="_blank"
-              rel="noopener noreferrer"
+              href="https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe"
+              class="btn btn--primary btn--full"
             >
-              Verify Release Checksum
+              <span>Download Setup (40,946,089 bytes)</span>
             </a>
-            <button type="button" class="checksum-copy-btn" id="dl-checksum-copy" data-copy-hash="6f3f18f96d21c88fbd5120d91822e207b53372e77c5a4254553b6c90897c8cc4">
-              Copy
-            </button>
-          </span>
+          </aside>
         </div>
-        <code class="checksum-box__hash" id="dl-checksum-hash">6f3f18f96d21c88fbd5120d91822e207b53372e77c5a4254553b6c90897c8cc4</code>
-      </div>
+      </section>
 
-      <div class="smartscreen-note" id="dl-smartscreen-note"></div>
-    </div>
-
-    <div class="studio-dialog__footer">
-      <a
-        class="btn btn--secondary"
-        href="https://github.com/YBV-Software/Orpheus/releases"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        <span>GitHub Releases</span>
-      </a>
-      <button type="button" class="btn btn--primary" id="dl-dialog-done">
-        <span>Got It</span>
-      </button>
-    </div>
-  </dialog>
-
-  <!-- Release Specs Modal -->
-  <dialog
-    class="studio-dialog"
-    id="software-spec-dialog"
-    aria-labelledby="spec-dialog-title"
-    aria-describedby="spec-dialog-desc"
-  >
-    <div class="studio-dialog__header">
-      <div class="studio-dialog__brand">
-        <span class="ybv-badge" translate="no">YBV</span>
-        <div>
-          <h2 class="studio-dialog__title" id="spec-dialog-title">App Specs</h2>
-          <p class="studio-dialog__subtitle" id="spec-dialog-subtitle"></p>
+      <!-- ===============================================================
+           FOOTER
+           =============================================================== -->
+      <footer class="footer">
+        <div class="footer__left">
+          <a href="https://ybv-software.github.io/" class="ybv-footer-brand">
+            <span class="studio-brand__mark">YBV</span>
+            <span class="studio-brand__name">Software</span>
+          </a>
+          <span class="footer__copy">© 2026 YBV Software • Orpheus v1.0.13</span>
         </div>
-      </div>
-      <button
-        type="button"
-        class="icon-close-btn"
-        id="spec-dialog-close"
-        aria-label="Close specs dialog"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M4 4l8 8M12 4l-8 8"/>
-        </svg>
-      </button>
-    </div>
 
-    <div class="studio-dialog__body">
-      <p class="section-subtitle" id="spec-dialog-desc" style="margin-top:0;"></p>
-      <table class="spec-table">
-        <tbody id="spec-dialog-rows"></tbody>
-      </table>
-    </div>
+        <nav class="footer__links" aria-label="Footer Links">
+          <a href="https://ybv-software.github.io/" class="footer-link">YBV Hub</a>
+          <a href="https://github.com/YBV-Software/Orpheus/releases" class="footer-link" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/YBV-Software/Orpheus" class="footer-link" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://revolut.me/yanismkbt" class="footer-link" target="_blank" rel="noopener noreferrer">Revolut</a>
+        </nav>
+      </footer>
+    </main>
+  </div>
 
-    <div class="studio-dialog__footer" id="spec-dialog-footer"></div>
-  </dialog>
-
-  <script src="projects.js?v=1.0.13" defer></script>
-  <script src="app.js?v=1.0.13" defer></script>
+  <script src="projects.js" defer></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

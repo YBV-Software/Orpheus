@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="orpheus-bg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d2922"/>
+      <stop offset="100%" stop-color="#071514"/>
+    </linearGradient>
+    <linearGradient id="orpheus-stroke" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#orpheus-bg)" stroke="#34d399" stroke-opacity="0.45" stroke-width="2"/>
+  <rect x="11" y="16" width="42" height="32" rx="7" stroke="url(#orpheus-stroke)" stroke-width="2.8"/>
+  <path d="M18 32H23.5L26.8 23.2L31.8 40.8L36 28.5L39.2 32H46" stroke="#34d399" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

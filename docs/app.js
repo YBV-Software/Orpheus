@@ -1,920 +1,578 @@
-(function () {
-  'use strict';
+(() => {
+  "use strict";
 
-  const softwareList = Array.isArray(window.YBV_SOFTWARE) ? window.YBV_SOFTWARE : [];
-  if (softwareList.length === 0) return;
-
-  const ICONS = {
-    download:
-      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M2.5 12.75h11"/></svg>',
-    github:
-      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 12.6c-2.8.85-2.8-1.4-3.9-1.7m7.8 3.4v-2.2a1.9 1.9 0 0 0-.55-1.5c1.8-.2 3.7-.9 3.7-4a3.1 3.1 0 0 0-.82-2.15 2.9 2.9 0 0 0-.08-2.12s-.67-.21-2.2.82a7.6 7.6 0 0 0-4 0C4.62 2.12 3.95 2.33 3.95 2.33a2.9 2.9 0 0 0-.08 2.12 3.1 3.1 0 0 0-.82 2.15c0 3.1 1.9 3.8 3.7 4a1.9 1.9 0 0 0-.55 1.5v2.2"/></svg>',
-    specs:
-      '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"/><path d="M5.25 6h5.5M5.25 9.5h3.5"/></svg>',
-    lyre:
-      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5C5.2 6.5 4.5 7.4 4.5 8.5c0 1.4 1.2 2 1.8 3.5.7 1.7.7 5.2 5.7 5.2s5-3.5 5.7-5.2c.6-1.5 1.8-2.1 1.8-3.5 0-1.1-.7-2-2-2"/><path d="M7.5 8h9"/><path d="M10 8v8.8M12 8v9.2M14 8v8.8"/><path d="M9.5 19.5h5"/></svg>',
-    apollo:
-      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.25"/><path d="M12 2.75v2.5M12 18.75v2.5M2.75 12h2.5M18.75 12h2.5M5.46 5.46l1.77 1.77M16.77 16.77l1.77 1.77M18.54 5.46l-1.77 1.77M7.23 16.77l-1.77 1.77"/></svg>'
+  const goalConfig = window.YBV_DONATION_GOAL || {
+    currentEur: 0,
+    targetEur: 150,
+    revolutUrl: "https://revolut.me/yanismkbt",
   };
 
-  function escapeHtml(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+  const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let prefersReducedMotion = REDUCED_MOTION.matches;
+  REDUCED_MOTION.addEventListener("change", (event) => {
+    prefersReducedMotion = event.matches;
+  });
+
+  // =========================================================================
+  // Clipboard Utility
+  // =========================================================================
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
   }
 
-  function renderYbvBadge(sizeClass) {
-    const cls = sizeClass ? 'ybv-badge ' + sizeClass : 'ybv-badge';
-    return '<span class="' + cls + '" translate="no">YBV</span>';
-  }
-
-  function renderBadges(badges) {
-    if (!Array.isArray(badges) || badges.length === 0) return '';
-    return (
-      '<ul class="badge-list" aria-label="Highlights">' +
-      badges
-        .map(function (item) {
-          const label = typeof item === 'string' ? item : item.label;
-          return '<li class="badge-chip">' + escapeHtml(label) + '</li>';
-        })
-        .join('') +
-      '</ul>'
-    );
-  }
-
-  function renderAppIcon(item) {
-    if (item.icon && ICONS[item.icon]) {
-      const cls =
-        item.icon === 'apollo'
-          ? 'app-emblem app-emblem--apollo'
-          : 'app-emblem app-emblem--orpheus';
-      return '<span class="' + cls + '" aria-hidden="true">' + ICONS[item.icon] + '</span>';
+  function wireCopyButton(button, defaultLabel, copiedLabel = "Copied!") {
+    if (!button) {
+      return;
     }
-    return renderYbvBadge('ybv-badge--sm');
-  }
-
-  function renderStatusPill(item) {
-    if (Array.isArray(item.statusBadges) && item.statusBadges.length > 0) {
-      return (
-        '<div class="status-pill-group">' +
-        item.statusBadges
-          .map(function (badge) {
-            const variant = badge.variant || 'dev';
-            const dot =
-              variant === 'free'
-                ? ''
-                : '<span class="status-pill__dot" aria-hidden="true"></span>';
-            return (
-              '<span class="status-pill status-pill--' +
-              escapeHtml(variant) +
-              '">' +
-              dot +
-              escapeHtml(badge.label) +
-              '</span>'
-            );
-          })
-          .join('') +
-        '</div>'
-      );
-    }
-
-    const isActive = item.status === 'active';
-    const cls = isActive ? 'status-pill status-pill--active' : 'status-pill status-pill--dev';
-    return (
-      '<span class="' +
-      cls +
-      '"><span class="status-pill__dot" aria-hidden="true"></span>' +
-      escapeHtml(item.statusLabel || (isActive ? 'Free Download' : 'Coming Soon')) +
-      '</span>'
-    );
-  }
-
-  function renderModePreview(mode) {
-    const preview = mode.preview;
-    if (!preview) return '';
-
-    if (preview.type === 'creator-ai') {
-      const promptsHtml = (preview.prompts || [])
-        .map(function (prompt) {
-          return (
-            '<div class="command-card command-card--ai">' +
-            '<span class="command-card__lang">' +
-            escapeHtml(prompt.label || 'AI Prompt') +
-            '</span>' +
-            '<span class="command-card__text">“' +
-            escapeHtml(prompt.text) +
-            '”</span>' +
-            '</div>'
-          );
-        })
-        .join('');
-
-      return (
-        '<div class="workspace-stage workspace-stage--creator" aria-label="Creator Mode AI Workspace preview">' +
-        '<div class="stage-header">' +
-        '<span class="stage-header__title">' +
-        escapeHtml(preview.headerTitle || 'AI Workspace') +
-        '</span>' +
-        '<span class="stage-status stage-status--creator mono">' +
-        escapeHtml(preview.headerStatus || 'Offline AI Ready') +
-        '</span>' +
-        '</div>' +
-        '<div class="ai-preview-box">' +
-        '<div class="ai-preview-box__badge" aria-hidden="true">9:16 + AI</div>' +
-        '<p class="ai-preview-box__title">' +
-        escapeHtml(preview.bannerText || '') +
-        '</p>' +
-        '</div>' +
-        '<div class="ai-prompt-stack">' +
-        promptsHtml +
-        '</div>' +
-        '</div>'
-      );
-    }
-
-    if (preview.type === 'studio-timeline') {
-      const tracksHtml = (preview.tracks || [])
-        .map(function (track) {
-          const left = Number(track.span[0]) || 0;
-          const width = Math.max(8, (Number(track.span[1]) || 20) - left);
-          return (
-            '<div class="track-row">' +
-            '<span class="track-id">' +
-            escapeHtml(track.id) +
-            '</span>' +
-            '<div class="track-lane">' +
-            '<span class="track-clip track-clip--' +
-            escapeHtml(track.kind) +
-            '" style="left:' +
-            left +
-            '%;width:' +
-            width +
-            '%;">' +
-            escapeHtml(track.label) +
-            '</span>' +
-            '</div>' +
-            '</div>'
-          );
-        })
-        .join('');
-
-      return (
-        '<div class="workspace-stage workspace-stage--studio" aria-label="Studio Mode Multi-Track Timeline preview">' +
-        '<div class="stage-header">' +
-        '<span class="stage-header__title">' +
-        escapeHtml(preview.headerTitle || 'Multi-Track Timeline') +
-        '</span>' +
-        '<span class="stage-status stage-status--studio mono">' +
-        escapeHtml(preview.headerStatus || 'AI Tools Active') +
-        '</span>' +
-        '</div>' +
-        '<div class="studio-timeline">' +
-        '<div class="timeline-ruler" aria-hidden="true">' +
-        '<span>00:00</span><span>00:02</span><span>00:04</span><span>00:06</span><span>00:08</span>' +
-        '</div>' +
-        tracksHtml +
-        '</div>' +
-        '</div>'
-      );
-    }
-
-    return '';
-  }
-
-  function renderHeroPreview(flagship) {
-    const container = document.getElementById('hero-app-preview');
-    if (!container || !flagship) return;
-
-    const modes = Array.isArray(flagship.modes) ? flagship.modes : [];
-    const params = new URLSearchParams(window.location.search);
-    const requestedMode = params.get('mode');
-    const initialMode =
-      modes.find(function (m) {
-        return m.id === requestedMode;
-      }) || modes[0];
-
-    const tabsHtml = modes
-      .map(function (mode) {
-        const isSelected = initialMode && mode.id === initialMode.id;
-        return (
-          '<button type="button" class="mode-tab" role="tab" ' +
-          'id="tab-' +
-          escapeHtml(mode.id) +
-          '" ' +
-          'aria-controls="panel-' +
-          escapeHtml(mode.id) +
-          '" ' +
-          'aria-selected="' +
-          (isSelected ? 'true' : 'false') +
-          '" ' +
-          'tabindex="' +
-          (isSelected ? '0' : '-1') +
-          '" ' +
-          'data-mode-id="' +
-          escapeHtml(mode.id) +
-          '">' +
-          escapeHtml(mode.shortLabel || mode.name) +
-          '</button>'
-        );
-      })
-      .join('');
-
-    const panelsHtml = modes
-      .map(function (mode) {
-        const isSelected = initialMode && mode.id === initialMode.id;
-        const badgeClass =
-          mode.theme === 'studio'
-            ? 'mode-copy__badge mode-copy__badge--studio'
-            : 'mode-copy__badge mode-copy__badge--creator';
-
-        const highlightsHtml = (mode.highlights || [])
-          .map(function (item) {
-            const detailContent = item.detailHtml ? item.detailHtml : escapeHtml(item.detail);
-            return (
-              '<li class="feature-item">' +
-              '<h3 class="feature-item__title">' +
-              escapeHtml(item.title) +
-              '</h3>' +
-              '<p class="feature-item__detail">' +
-              detailContent +
-              '</p>' +
-              '</li>'
-            );
-          })
-          .join('');
-
-        return (
-          '<div class="mode-panel" role="tabpanel" ' +
-          'id="panel-' +
-          escapeHtml(mode.id) +
-          '" ' +
-          'aria-labelledby="tab-' +
-          escapeHtml(mode.id) +
-          '" ' +
-          (isSelected ? '' : 'hidden') +
-          '>' +
-          '<div class="mode-copy">' +
-          (mode.badge
-            ? '<span class="' + badgeClass + '">' + escapeHtml(mode.badge) + '</span>'
-            : '') +
-          '<h2 class="mode-copy__heading">' +
-          escapeHtml(mode.headline) +
-          '</h2>' +
-          '<p class="mode-copy__summary">' +
-          escapeHtml(mode.summary) +
-          '</p>' +
-          '<ul class="feature-list">' +
-          highlightsHtml +
-          '</ul>' +
-          '</div>' +
-          renderModePreview(mode) +
-          '</div>'
-        );
-      })
-      .join('');
-
-    const activeModeId = initialMode ? initialMode.id : 'creator';
-
-    container.innerHTML =
-      '<div class="app-window" data-active-mode="' +
-      escapeHtml(activeModeId) +
-      '" aria-label="' +
-      escapeHtml(flagship.name) +
-      ' interactive workspace preview">' +
-      '<div class="app-window__titlebar">' +
-      '<div class="app-window__identity">' +
-      renderYbvBadge('ybv-badge--sm') +
-      '<span class="app-window__title" translate="no">' +
-      escapeHtml(flagship.name) +
-      '</span>' +
-      '<span class="version-tag">' +
-      escapeHtml(flagship.version) +
-      '</span>' +
-      renderStatusPill(flagship) +
-      '</div>' +
-      '<div class="mode-tablist" role="tablist" aria-label="' +
-      escapeHtml(flagship.name) +
-      ' workspace modes">' +
-      tabsHtml +
-      '</div>' +
-      '</div>' +
-      panelsHtml +
-      '<div class="app-window__footer">' +
-      renderBadges(flagship.badges) +
-      '<span class="mono" style="font-size:0.8rem;color:var(--ink-bright-body);">' +
-      escapeHtml(flagship.fileMetaLine || '') +
-      '</span>' +
-      '</div>' +
-      '</div>';
-
-    bindModeTabs(container);
-  }
-
-  function bindModeTabs(root) {
-    const appWindow = root.querySelector('.app-window');
-    const tabs = Array.prototype.slice.call(root.querySelectorAll('[role="tab"]'));
-    if (tabs.length === 0) return;
-
-    function activateTab(nextTab, moveFocus) {
-      const targetId = nextTab.getAttribute('data-mode-id');
-      if (appWindow && targetId) {
-        appWindow.setAttribute('data-active-mode', targetId);
-      }
-
-      tabs.forEach(function (tab) {
-        const isCurrent = tab === nextTab;
-        tab.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
-        tab.setAttribute('tabindex', isCurrent ? '0' : '-1');
-        const panelId = tab.getAttribute('aria-controls');
-        const panel = panelId ? document.getElementById(panelId) : null;
-        if (panel) {
-          panel.hidden = !isCurrent;
-        }
-      });
-
-      if (moveFocus) {
-        nextTab.focus();
-      }
-
-      if (targetId && window.history && window.history.replaceState) {
-        try {
-          const url = new URL(window.location.href);
-          url.searchParams.set('mode', targetId);
-          window.history.replaceState(null, '', url.toString());
-        } catch (_) {
-          // Ignore file:// URL restrictions
-        }
-      }
-    }
-
-    tabs.forEach(function (tab, index) {
-      tab.addEventListener('click', function () {
-        activateTab(tab, false);
-      });
-
-      tab.addEventListener('keydown', function (event) {
-        let nextIndex = null;
-        if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
-        else if (event.key === 'Home') nextIndex = 0;
-        else if (event.key === 'End') nextIndex = tabs.length - 1;
-
-        if (nextIndex !== null) {
-          event.preventDefault();
-          activateTab(tabs[nextIndex], true);
-        }
-      });
-    });
-  }
-
-  function renderCatalog(items) {
-    const grid = document.getElementById('software-catalog-grid');
-    if (!grid) return;
-
-    grid.innerHTML = items
-      .map(function (item) {
-        const isActive = item.status === 'active';
-        const cardClass = isActive
-          ? 'software-card'
-          : 'software-card software-card--upcoming';
-        const summaryContent = item.summaryHtml ? item.summaryHtml : escapeHtml(item.summary);
-
-        const primaryAction = item.downloadUrl
-          ? '<a class="btn btn--primary" href="' +
-            escapeHtml(item.downloadUrl) +
-            '" data-download-app="' +
-            escapeHtml(item.id) +
-            '">' +
-            ICONS.download +
-            '<span>' +
-            escapeHtml(item.downloadCtaVersion || item.downloadLabel) +
-            '</span></a>'
-          : '';
-
-        const sourceAction = item.sourceUrl
-          ? '<a class="btn btn--secondary" href="' +
-            escapeHtml(item.sourceUrl) +
-            '" target="_blank" rel="noopener noreferrer">' +
-            ICONS.github +
-            '<span>' +
-            escapeHtml(item.sourceLabel || 'GitHub') +
-            '</span></a>'
-          : '';
-
-        const specsAction = item.showSpecsButton
-          ? '<button type="button" class="btn btn--ghost" data-open-specs="' +
-            escapeHtml(item.id) +
-            '">' +
-            ICONS.specs +
-            '<span>Specs</span></button>'
-          : '';
-
-        return (
-          '<article class="' +
-          cardClass +
-          '" id="app-card-' +
-          escapeHtml(item.id) +
-          '">' +
-          '<div>' +
-          '<div class="software-card__head">' +
-          '<div class="software-card__title-group">' +
-          renderAppIcon(item) +
-          '<div>' +
-          '<h3 class="software-card__title">' +
-          escapeHtml(item.name) +
-          '</h3>' +
-          '<p class="software-card__meta">' +
-          escapeHtml(item.category) +
-          '</p>' +
-          '</div>' +
-          '</div>' +
-          renderStatusPill(item) +
-          '</div>' +
-          '<p class="software-card__summary">' +
-          summaryContent +
-          '</p>' +
-          renderBadges(item.badges) +
-          '</div>' +
-          '<div class="software-card__footer">' +
-          primaryAction +
-          sourceAction +
-          specsAction +
-          '</div>' +
-          '</article>'
-        );
-      })
-      .join('');
-  }
-
-  function setupDialogs(items) {
-    const byId = new Map();
-    items.forEach(function (item) {
-      byId.set(item.id, item);
-    });
-
-    const specDialog = document.getElementById('software-spec-dialog');
-    const specTitleEl = document.getElementById('spec-dialog-title');
-    const specSubtitleEl = document.getElementById('spec-dialog-subtitle');
-    const specDescEl = document.getElementById('spec-dialog-desc');
-    const specTbodyEl = document.getElementById('spec-dialog-rows');
-    const specFooterEl = document.getElementById('spec-dialog-footer');
-    const specCloseBtn = document.getElementById('spec-dialog-close');
-
-    const dlDialog = document.getElementById('download-helper-dialog');
-    const dlTitleEl = document.getElementById('dl-dialog-title');
-    const dlSubtitleEl = document.getElementById('dl-dialog-subtitle');
-    const dlDirectLinkEl = document.getElementById('dl-direct-link');
-    const dlReleasesLinkEl = document.getElementById('dl-releases-link');
-    const dlStepsEl = document.getElementById('dl-steps-list');
-    const dlChecksumBoxEl = document.getElementById('dl-checksum-box');
-    const dlChecksumHashEl = document.getElementById('dl-checksum-hash');
-    const dlChecksumLinkEl = document.getElementById('dl-checksum-link');
-    const dlChecksumCopyBtn = document.getElementById('dl-checksum-copy');
-    const dlSmartScreenEl = document.getElementById('dl-smartscreen-note');
-    const dlCloseBtn = document.getElementById('dl-dialog-close');
-    const dlDoneBtn = document.getElementById('dl-dialog-done');
-
-    let lastTrigger = null;
-
-    function openDialogElement(dialogEl) {
-      if (!dialogEl) return;
-      if (typeof dialogEl.showModal === 'function') {
-        if (!dialogEl.open) dialogEl.showModal();
-      } else {
-        dialogEl.setAttribute('open', 'open');
-      }
-    }
-
-    function closeDialogElement(dialogEl) {
-      if (!dialogEl) return;
-      if (typeof dialogEl.close === 'function' && dialogEl.open) {
-        dialogEl.close();
-      } else {
-        dialogEl.removeAttribute('open');
-      }
-      if (lastTrigger && typeof lastTrigger.focus === 'function') {
-        lastTrigger.focus();
-      }
-    }
-
-    function openSpecsFor(id, triggerEl) {
-      const item = byId.get(id);
-      if (!item || !specDialog) return;
-
-      lastTrigger = triggerEl || null;
-      specTitleEl.textContent = item.name + (item.version ? ' ' + item.version : '');
-      specSubtitleEl.textContent = item.category;
-      specDescEl.textContent = item.description || '';
-
-      specTbodyEl.innerHTML = (item.specs || [])
-        .map(function (row) {
-          return (
-            '<tr><th scope="row">' +
-            escapeHtml(row.label) +
-            '</th><td>' +
-            escapeHtml(row.value) +
-            '</td></tr>'
-          );
-        })
-        .join('');
-
-      let footerHtml = '';
-      if (item.downloadUrl) {
-        footerHtml +=
-          '<a class="btn btn--primary" href="' +
-          escapeHtml(item.downloadUrl) +
-          '" data-download-app="' +
-          escapeHtml(item.id) +
-          '">' +
-          ICONS.download +
-          '<span>' +
-          escapeHtml(item.downloadCtaVersion || item.downloadLabel) +
-          '</span></a>';
-      }
-      if (item.sourceUrl) {
-        footerHtml +=
-          '<a class="btn btn--secondary" href="' +
-          escapeHtml(item.sourceUrl) +
-          '" target="_blank" rel="noopener noreferrer">' +
-          ICONS.github +
-          '<span>GitHub</span></a>';
-      }
-      specFooterEl.innerHTML = footerHtml;
-
-      openDialogElement(specDialog);
-    }
-
-    function openDownloadHelperFor(id, triggerEl) {
-      const item = byId.get(id) || items[0];
-      if (!item || !dlDialog) return;
-
-      if (specDialog && specDialog.open) {
-        closeDialogElement(specDialog);
-      }
-
-      lastTrigger = triggerEl || null;
-      dlTitleEl.textContent = 'Downloading ' + item.name + ' ' + item.version + '…';
-      dlSubtitleEl.textContent = item.fileMetaLine || item.installerFilename || '';
-
-      if (dlDirectLinkEl && item.downloadUrl) {
-        dlDirectLinkEl.setAttribute('href', item.downloadUrl);
-        dlDirectLinkEl.textContent = item.installerFilename || 'Direct download link';
-      }
-      if (dlReleasesLinkEl && item.releasesUrl) {
-        dlReleasesLinkEl.setAttribute('href', item.releasesUrl);
-      }
-
-      if (dlStepsEl && Array.isArray(item.installSteps)) {
-        dlStepsEl.innerHTML = item.installSteps
-          .map(function (s) {
-            return (
-              '<li class="dialog-step">' +
-              '<span class="dialog-step__num">' +
-              escapeHtml(s.step) +
-              '</span>' +
-              '<div>' +
-              '<h3 class="dialog-step__title">' +
-              escapeHtml(s.title) +
-              '</h3>' +
-              '<p class="dialog-step__detail">' +
-              escapeHtml(s.detail) +
-              '</p>' +
-              '</div>' +
-              '</li>'
-            );
-          })
-          .join('');
-      }
-
-      if (dlChecksumBoxEl) {
-        dlChecksumBoxEl.hidden = false;
-        if (dlChecksumLinkEl && item.releaseTagUrl) {
-          dlChecksumLinkEl.setAttribute('href', item.releaseTagUrl);
-        }
-        if (item.sha256) {
-          if (dlChecksumHashEl) dlChecksumHashEl.textContent = item.sha256;
-          if (dlChecksumCopyBtn) {
-            dlChecksumCopyBtn.hidden = false;
-            dlChecksumCopyBtn.textContent = 'Copy';
-            dlChecksumCopyBtn.setAttribute('data-copy-hash', item.sha256);
-          }
-        } else {
-          if (dlChecksumHashEl) {
-            dlChecksumHashEl.textContent =
-              'Verify SHA-256 on GitHub Releases for ' + (item.version || 'this release');
-          }
-          if (dlChecksumCopyBtn) {
-            dlChecksumCopyBtn.hidden = true;
-            dlChecksumCopyBtn.setAttribute('data-copy-hash', '');
-          }
-        }
-      }
-
-      if (dlSmartScreenEl) {
-        dlSmartScreenEl.textContent = item.smartScreenNote || '';
-      }
-
-      openDialogElement(dlDialog);
-    }
-
-    if (dlChecksumCopyBtn) {
-      dlChecksumCopyBtn.addEventListener('click', function () {
-        const hash = dlChecksumCopyBtn.getAttribute('data-copy-hash') || '';
-        if (!hash || !navigator.clipboard) return;
-        navigator.clipboard
-          .writeText(hash)
-          .then(function () {
-            dlChecksumCopyBtn.textContent = 'Copied';
-            setTimeout(function () {
-              dlChecksumCopyBtn.textContent = 'Copy';
-            }, 1800);
-          })
-          .catch(function () {
-            // Ignore clipboard errors
-          });
-      });
-    }
-
-    document.addEventListener('click', function (event) {
-      const dlTrigger = event.target.closest('[data-download-app]');
-      if (dlTrigger) {
-        const appId = dlTrigger.getAttribute('data-download-app') || 'orpheus';
-        openDownloadHelperFor(appId, dlTrigger);
+    let timer = null;
+    button.addEventListener("click", async () => {
+      const text = button.getAttribute("data-copy-text") || "";
+      if (!text) {
         return;
       }
-
-      const specTrigger = event.target.closest('[data-open-specs]');
-      if (specTrigger) {
-        openSpecsFor(specTrigger.getAttribute('data-open-specs'), specTrigger);
-      }
-    });
-
-    [
-      [specDialog, specCloseBtn],
-      [dlDialog, dlCloseBtn],
-      [dlDialog, dlDoneBtn]
-    ].forEach(function (pair) {
-      const dialogEl = pair[0];
-      const btnEl = pair[1];
-      if (btnEl && dialogEl) {
-        btnEl.addEventListener('click', function () {
-          closeDialogElement(dialogEl);
-        });
-      }
-    });
-
-    [specDialog, dlDialog].forEach(function (dialogEl) {
-      if (!dialogEl) return;
-      dialogEl.addEventListener('click', function (event) {
-        if (event.target === dialogEl) {
-          closeDialogElement(dialogEl);
+      try {
+        await copyToClipboard(text);
+        button.textContent = copiedLabel;
+        button.classList.add("is-copied");
+        if (timer) {
+          window.clearTimeout(timer);
         }
-      });
-    });
-  }
-
-  function setupScreenshotLightbox() {
-    const lightbox = document.getElementById('screenshot-lightbox');
-    if (!lightbox) return;
-
-    const imgEl = document.getElementById('lightbox-img');
-    const captionEl = document.getElementById('lightbox-caption');
-    const closeBtn = document.getElementById('lightbox-close');
-    const prevBtn = document.getElementById('lightbox-prev');
-    const nextBtn = document.getElementById('lightbox-next');
-
-    const triggers = Array.prototype.slice.call(
-      document.querySelectorAll('[data-lightbox-src]')
-    );
-    if (triggers.length === 0) return;
-
-    let currentIndex = 0;
-    let lastTrigger = null;
-
-    function showSlide(index) {
-      currentIndex = (index + triggers.length) % triggers.length;
-      const trigger = triggers[currentIndex];
-      const src = trigger.getAttribute('data-lightbox-src');
-      const caption = trigger.getAttribute('data-lightbox-caption') || '';
-      const alt = trigger.getAttribute('data-lightbox-alt') || caption;
-
-      if (imgEl && src) {
-        imgEl.setAttribute('src', src);
-        imgEl.setAttribute('alt', alt);
-      }
-      if (captionEl) {
-        captionEl.textContent = caption;
-      }
-    }
-
-    function openLightbox(index, triggerEl) {
-      lastTrigger = triggerEl || null;
-      showSlide(index);
-      if (typeof lightbox.showModal === 'function') {
-        if (!lightbox.open) lightbox.showModal();
-      } else {
-        lightbox.setAttribute('open', 'open');
-      }
-    }
-
-    function closeLightbox() {
-      if (typeof lightbox.close === 'function' && lightbox.open) {
-        lightbox.close();
-      } else {
-        lightbox.removeAttribute('open');
-      }
-      if (lastTrigger && typeof lastTrigger.focus === 'function') {
-        lastTrigger.focus();
-      }
-    }
-
-    triggers.forEach(function (trigger, idx) {
-      trigger.addEventListener('click', function () {
-        openLightbox(idx, trigger);
-      });
-    });
-
-    if (closeBtn) {
-      closeBtn.addEventListener('click', closeLightbox);
-    }
-    if (prevBtn) {
-      prevBtn.addEventListener('click', function () {
-        showSlide(currentIndex - 1);
-      });
-    }
-    if (nextBtn) {
-      nextBtn.addEventListener('click', function () {
-        showSlide(currentIndex + 1);
-      });
-    }
-
-    lightbox.addEventListener('click', function (event) {
-      if (event.target === lightbox) {
-        closeLightbox();
-      }
-    });
-
-    lightbox.addEventListener('keydown', function (event) {
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        showSlide(currentIndex - 1);
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        showSlide(currentIndex + 1);
+        timer = window.setTimeout(() => {
+          button.textContent = defaultLabel;
+          button.classList.remove("is-copied");
+        }, 2000);
+      } catch {
+        button.textContent = "Copy failed";
       }
     });
   }
 
-  function setupApolloFloatPill() {
-    const pill = document.getElementById('apollo-float-pill');
-    const jumpBtn = document.getElementById('apollo-float-jump');
-    const dismissBtn = document.getElementById('apollo-float-dismiss');
-    if (!pill) return;
+  // =========================================================================
+  // 1. Donation Goal Sync & Anchored Navbar Donations Popover
+  // =========================================================================
+  function initDonations() {
+    const target = Math.max(1, Number(goalConfig.targetEur) || 150);
+    const current = Math.max(0, Number(goalConfig.currentEur) || 0);
+    const ratio = Math.min(1, current / target);
+    const label = `\u20AC${current} / \u20AC${target}`;
 
-    const STORAGE_KEY = 'ybv_apollo_pill_dismissed';
-    let dismissed = false;
-    try {
-      dismissed = sessionStorage.getItem(STORAGE_KEY) === '1';
-    } catch (_) {
-      dismissed = false;
+    document.querySelectorAll("[data-goal-amount]").forEach((el) => {
+      el.textContent = label;
+    });
+    document.querySelectorAll("[data-goal-fill]").forEach((el) => {
+      el.style.transform = `scaleX(${ratio})`;
+    });
+
+    const bar = document.getElementById("donation-goal-bar");
+    if (bar) {
+      bar.setAttribute("aria-valuemax", String(target));
+      bar.setAttribute("aria-valuenow", String(current));
     }
 
-    if (dismissed) {
-      pill.hidden = true;
+    const toggleBtn = document.getElementById("donations-toggle");
+    const popover = document.getElementById("donations-popover");
+    const closeBtn = document.getElementById("donations-close");
+    const copyBtn = document.getElementById("copy-revolut-btn");
+    const anchor = document.getElementById("donations-anchor");
+
+    wireCopyButton(copyBtn, "Copy", "Copied!");
+
+    if (!toggleBtn || !popover || !anchor) {
       return;
     }
 
-    if (dismissBtn) {
-      dismissBtn.addEventListener('click', function (event) {
-        event.stopPropagation();
-        dismissed = true;
-        pill.hidden = true;
-        try {
-          sessionStorage.setItem(STORAGE_KEY, '1');
-        } catch (_) {
-          // Ignore storage errors
+    let isOpen = false;
+    let hideTimer = null;
+
+    function openPopover() {
+      if (hideTimer) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+      isOpen = true;
+      toggleBtn.setAttribute("aria-expanded", "true");
+      popover.hidden = false;
+      void popover.offsetWidth;
+      popover.classList.add("is-open");
+    }
+
+    function closePopover(restoreFocus = false) {
+      if (!isOpen) {
+        return;
+      }
+      isOpen = false;
+      popover.classList.remove("is-open");
+      toggleBtn.setAttribute("aria-expanded", "false");
+
+      const delay = prefersReducedMotion ? 0 : 160;
+      hideTimer = window.setTimeout(() => {
+        if (!isOpen) {
+          popover.hidden = true;
         }
-      });
+      }, delay);
+
+      if (restoreFocus) {
+        toggleBtn.focus();
+      }
     }
 
-    if (jumpBtn) {
-      jumpBtn.addEventListener('click', function () {
-        const targetCard =
-          document.getElementById('app-card-apollo') || document.getElementById('apps');
-        if (!targetCard) return;
-
-        const reduceMotion =
-          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        targetCard.scrollIntoView({
-          behavior: reduceMotion ? 'auto' : 'smooth',
-          block: 'center'
-        });
-
-        targetCard.classList.remove('software-card--spotlight');
-        void targetCard.offsetWidth;
-        targetCard.classList.add('software-card--spotlight');
-        setTimeout(function () {
-          targetCard.classList.remove('software-card--spotlight');
-        }, 2200);
-      });
-    }
-  }
-
-  function setupProductsDropdown() {
-    const container = document.getElementById('nav-products');
-    const trigger = document.getElementById('nav-products-trigger');
-    const menu = document.getElementById('nav-products-menu');
-    if (!container || !trigger || !menu) return;
-
-    function setOpen(open) {
-      container.classList.toggle('is-open', open);
-      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-
-    trigger.addEventListener('click', function (event) {
+    toggleBtn.addEventListener("click", (event) => {
       event.stopPropagation();
-      setOpen(!container.classList.contains('is-open'));
-    });
-
-    container.addEventListener('mouseenter', function () {
-      if (window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
-        trigger.setAttribute('aria-expanded', 'true');
+      if (isOpen) {
+        closePopover(false);
+      } else {
+        openPopover();
       }
     });
 
-    container.addEventListener('mouseleave', function () {
-      if (
-        !container.classList.contains('is-open') &&
-        window.matchMedia &&
-        window.matchMedia('(hover: hover) and (pointer: fine)').matches
-      ) {
-        trigger.setAttribute('aria-expanded', 'false');
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => closePopover(true));
+    }
+
+    document.addEventListener("click", (event) => {
+      if (isOpen && !anchor.contains(event.target)) {
+        closePopover(false);
       }
     });
 
-    document.addEventListener('click', function (event) {
-      if (!container.contains(event.target)) {
-        setOpen(false);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && isOpen) {
+        closePopover(true);
       }
     });
+  }
 
-    container.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        setOpen(false);
-        trigger.focus();
-      }
+  // =========================================================================
+  // 2. Verify & Install Trust Drawer (SHA-256 + SmartScreen)
+  // =========================================================================
+  function initTrustDrawer() {
+    const toggle = document.getElementById("trust-drawer-toggle");
+    const panel = document.getElementById("trust-drawer-panel");
+    const copySha = document.getElementById("copy-sha256-btn");
+
+    wireCopyButton(copySha, "Copy SHA-256", "Copied!");
+
+    if (!toggle || !panel) {
+      return;
+    }
+
+    toggle.addEventListener("click", () => {
+      const expanded = toggle.getAttribute("aria-expanded") === "true";
+      toggle.setAttribute("aria-expanded", String(!expanded));
+      panel.hidden = expanded;
     });
 
-    const items = Array.prototype.slice.call(menu.querySelectorAll('[data-product-target]'));
-    items.forEach(function (link) {
-      link.addEventListener('click', function (event) {
-        event.preventDefault();
-        const productId = link.getAttribute('data-product-target');
-        setOpen(false);
-
-        const targetEl =
-          document.getElementById('app-card-' + productId) || document.getElementById('apps');
-        if (!targetEl) return;
-
-        const reduceMotion =
-          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        targetEl.scrollIntoView({
-          behavior: reduceMotion ? 'auto' : 'smooth',
-          block: 'center'
-        });
-
-        if (targetEl.id && targetEl.id.indexOf('app-card-') === 0) {
-          targetEl.classList.remove('software-card--spotlight');
-          void targetEl.offsetWidth;
-          targetEl.classList.add('software-card--spotlight');
-          setTimeout(function () {
-            targetEl.classList.remove('software-card--spotlight');
-          }, 2200);
-        }
+    // If user clicks rail SHA-256 shortcut, auto-open the drawer
+    document.querySelectorAll('a[href="#trust-drawer"]').forEach((link) => {
+      link.addEventListener("click", () => {
+        toggle.setAttribute("aria-expanded", "true");
+        panel.hidden = false;
       });
     });
   }
 
-  function init() {
-    const flagship =
-      softwareList.find(function (item) {
-        return item.featured;
-      }) || softwareList[0];
+  // =========================================================================
+  // 3. Interactive Orpheus Workspace Tabs (Preloaded Real Screenshots)
+  // =========================================================================
+  function initWorkspaceTabs() {
+    const MODES = {
+      studio: {
+        src: "assets/orpheus-studio-mode.jpg",
+        alt: "Orpheus Studio Mode desktop workspace showing Project bin, Program monitor, local Auto Subtitles, Auto-Cut Silence controls, and multi-track timeline",
+        file: "Studio Mode \u2022 Main_Edit.orph",
+        chip: "STUDIO MODE \u2022 MULTI-TRACK + LOCAL AI",
+        desc: "Real Windows screenshot \u2014 Auto Subtitles & Auto-Cut Silence running locally",
+      },
+      creator: {
+        src: "assets/orpheus-creator-mode.jpg",
+        alt: "Orpheus Creator Mode showing AI prompt bar, smart 9:16 vertical framing, local Auto Subtitles, and bold title hooks",
+        file: "Creator Mode \u2022 Vertical_Clips.orph",
+        chip: "CREATOR MODE \u2022 9:16 CLIPS & HOOKS",
+        desc: "Convert widescreen footage into vertical clips with local subtitles and title hooks",
+      },
+      import: {
+        src: "assets/orpheus-import.jpg",
+        alt: "Orpheus Media Import screen showing drag-and-drop file dropzone and starter media bin",
+        file: "Media Import \u2022 Drag & Drop Local Files",
+        chip: "MEDIA IMPORT \u2022 INSTANT LOCAL INGEST",
+        desc: "Drop MP4, MOV, MKV, WAV, or PNG files straight from disk with zero cloud upload",
+      },
+      home: {
+        src: "assets/orpheus-home.jpg",
+        alt: "Orpheus Home Screen showing Creator Mode, Studio Mode, and Recent Projects",
+        file: "Home \u2022 Pick Creator or Studio Mode",
+        chip: "HOME SCREEN \u2022 CREATOR & STUDIO MODES",
+        desc: "Jump straight into Creator Mode for quick clips or Studio Mode for full editing",
+      },
+    };
 
-    renderHeroPreview(flagship);
-    renderCatalog(softwareList);
-    setupDialogs(softwareList);
-    setupScreenshotLightbox();
-    setupApolloFloatPill();
-    setupProductsDropdown();
+    Object.values(MODES).forEach((m) => {
+      const preload = new Image();
+      preload.src = m.src;
+    });
+
+    const tabs = Array.from(document.querySelectorAll("[data-mode]"));
+    const img = document.getElementById("app-stage-img");
+    const fileLabel = document.getElementById("window-file-label");
+    const chip = document.getElementById("stage-mode-chip");
+    const desc = document.getElementById("stage-mode-desc");
+    const panel = document.getElementById("app-stage-panel");
+
+    if (!tabs.length || !img) {
+      return;
+    }
+
+    function activateMode(modeKey) {
+      const mode = MODES[modeKey];
+      if (!mode) {
+        return;
+      }
+
+      tabs.forEach((tab) => {
+        const active = tab.getAttribute("data-mode") === modeKey;
+        tab.classList.toggle("is-active", active);
+        tab.setAttribute("aria-selected", String(active));
+        if (active && panel) {
+          panel.setAttribute("aria-labelledby", tab.id);
+        }
+      });
+
+      img.src = mode.src;
+      img.alt = mode.alt;
+      if (fileLabel) fileLabel.textContent = mode.file;
+      if (chip) chip.textContent = mode.chip;
+      if (desc) desc.textContent = mode.desc;
+    }
+
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        activateMode(tab.getAttribute("data-mode"));
+      });
+    });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
+  // =========================================================================
+  // 4. Interactive Timeline Preview
+  // =========================================================================
+  function initTimelineScrubber() {
+    const range = document.getElementById("timeline-scrubber");
+    const playhead = document.getElementById("scrub-playhead");
+    const tcEl = document.getElementById("scrubber-timecode");
+    const statePill = document.getElementById("scrubber-state-pill");
+    const captionEl = document.getElementById("live-caption-text");
+    const silenceBtn = document.getElementById("silence-toggle");
+    const savedMetric = document.getElementById("saved-metric");
+    const tracksEl = document.getElementById("scrub-tracks");
+    const nextCutBtn = document.getElementById("next-cut-btn");
+
+    if (!range || !playhead) {
+      return;
+    }
+
+    let autoCutEnabled = true;
+
+    const SILENCE_SPANS = [
+      [170, 260],
+      [480, 590],
+      [770, 850],
+    ];
+
+    const CUT_POINTS = [215, 350, 535, 675, 810, 915];
+
+    const CAPTIONS = [
+      { max: 170, text: "\u201CWelcome back \u2014 edit YouTube videos, podcasts, or quick clips right on your PC.\u201D" },
+      { max: 260, silence: true, text: "[Silent pause spotted \u2014 automatically trimmed by Auto-Cut Silence]" },
+      { max: 480, text: "\u201CSmooth scrubbing across long edits, podcasts, or quick clips.\u201D" },
+      { max: 590, silence: true, text: "[Long break detected \u2014 removed cleanly with natural breathing room]" },
+      { max: 770, text: "\u201CAuto Subtitles generated locally on your computer with zero internet needed.\u201D" },
+      { max: 850, silence: true, text: "[Quiet gap skipped automatically to keep pacing tight]" },
+      { max: 1001, text: "\u201CReady to export to MP4, Premiere, DaVinci Resolve, VEGAS, or .srt.\u201D" },
+    ];
+
+    const SAMPLE_TOTAL_SECONDS = 3200;
+
+    function formatTimecode(permille) {
+      const totalSeconds = Math.round((permille / 1000) * SAMPLE_TOTAL_SECONDS);
+      const hrs = Math.floor(totalSeconds / 3600);
+      const mins = Math.floor((totalSeconds % 3600) / 60);
+      const secs = totalSeconds % 60;
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+    }
+
+    function updateScrubber(val) {
+      const num = Math.min(1000, Math.max(0, Number(val) || 0));
+      const pct = (num / 10).toFixed(1);
+      playhead.style.left = `calc((100% - 48px) * ${(num / 1000).toFixed(4)})`;
+
+      const tc = formatTimecode(num);
+      if (tcEl) tcEl.textContent = tc;
+
+      const inSilence = SILENCE_SPANS.some(([start, end]) => num >= start && num <= end);
+      if (statePill) {
+        if (inSilence) {
+          statePill.textContent = autoCutEnabled ? "PAUSE CUT" : "SILENT PAUSE";
+          statePill.classList.add("is-silence");
+        } else {
+          statePill.textContent = "SPEAKING";
+          statePill.classList.remove("is-silence");
+        }
+      }
+
+      const cue = CAPTIONS.find((c) => num <= c.max) || CAPTIONS[CAPTIONS.length - 1];
+      if (captionEl) {
+        if (cue.silence && !autoCutEnabled) {
+          captionEl.textContent = "[Silent pause kept \u2014 turn on Auto-Cut Silence to trim it automatically]";
+        } else {
+          captionEl.textContent = cue.text;
+        }
+      }
+
+      range.setAttribute("aria-valuetext", `${tc} (${pct}%)`);
+    }
+
+    range.addEventListener("input", (event) => {
+      updateScrubber(event.target.value);
+    });
+
+    if (silenceBtn) {
+      silenceBtn.addEventListener("click", () => {
+        autoCutEnabled = !autoCutEnabled;
+        silenceBtn.classList.toggle("is-active", autoCutEnabled);
+        silenceBtn.setAttribute("aria-pressed", String(autoCutEnabled));
+        const labelSpan = silenceBtn.querySelector("span:last-child");
+        if (labelSpan) {
+          labelSpan.textContent = autoCutEnabled ? "Auto-Cut Silence: ON" : "Auto-Cut Silence: OFF";
+        }
+        if (tracksEl) {
+          tracksEl.classList.toggle("is-silence-off", !autoCutEnabled);
+        }
+        if (savedMetric) {
+          savedMetric.textContent = autoCutEnabled ? "3 pauses removed" : "All pauses kept";
+        }
+        updateScrubber(range.value);
+      });
+    }
+
+    if (nextCutBtn) {
+      nextCutBtn.addEventListener("click", () => {
+        const current = Number(range.value) || 0;
+        const next = CUT_POINTS.find((pt) => pt > current + 8) ?? CUT_POINTS[0];
+        range.value = String(next);
+        updateScrubber(next);
+      });
+    }
+
+    updateScrubber(range.value);
   }
+
+  // =========================================================================
+  // 5. Interactive Export Pipeline Diagram
+  // =========================================================================
+  function initExportPipeline() {
+    const TARGETS = {
+      xml: {
+        filename: "my_video_cuts.xml",
+        spec: "PREMIERE PRO & DAVINCI RESOLVE",
+        title: "Premiere Pro & DaVinci Resolve (.xml)",
+        desc: "Open your cut timeline directly in Premiere or Resolve with all cuts intact—no need to re-render or duplicate your original video files.",
+        snippet: `<xmeml version="4">
+  <sequence id="orpheus-edit-01">
+    <name>Main_Video_AutoCut</name>
+    <rate><timebase>60</timebase></rate>
+    <clipitem id="clip-001">
+      <start>0</start><end>14820</end> <!-- silent pauses removed -->
+    </clipitem>
+  </sequence>
+</xmeml>`,
+        steps: [
+          "Use Auto-Cut Silence and Auto Subtitles inside Orpheus.",
+          "Click <strong>Export \u2192 Premiere / Resolve (.xml)</strong> to save in under a second.",
+          "Import the <code>.xml</code> file in Premiere Pro or Resolve to continue polishing.",
+        ],
+      },
+      edl: {
+        filename: "my_video_cuts.edl",
+        spec: "VEGAS PRO EDIT LIST",
+        title: "VEGAS Pro (.edl)",
+        desc: "Transfer your timeline edits cleanly into VEGAS Pro in one click with exact cut points linked straight to your original footage.",
+        snippet: `TITLE: ORPHEUS_TIMELINE_CUTS
+FCM: NON-DROP FRAME
+
+001  AX       V     C        00:00:00:00 00:08:14:12 00:00:00:00 00:08:14:12
+* FROM CLIP NAME: RECORDING_MAIN.MP4
+002  AX       V     C        00:09:02:04 00:21:45:20 00:08:14:12 00:20:57:28`,
+        steps: [
+          "Trim pauses and arrange your clips on the Orpheus timeline.",
+          "Click <strong>Export \u2192 VEGAS Pro (.edl)</strong> to generate a clean edit list.",
+          "Open VEGAS Pro \u2192 <strong>File \u2192 Open</strong> and keep editing seamlessly.",
+        ],
+      },
+      srt: {
+        filename: "auto_subtitles.srt",
+        spec: "UNIVERSAL SUBTITLES",
+        title: "Subtitles (.srt)",
+        desc: "Ready-to-use subtitle files generated locally from your audio—perfect for YouTube uploads, podcasts, social clips, or any video player.",
+        snippet: `1
+00:00:04,200 --> 00:00:07,850
+Welcome back — everything here runs locally on your PC.
+
+2
+00:00:07,920 --> 00:00:11,400
+Silent pauses removed and captions timed automatically.`,
+        steps: [
+          "Pick your language and caption style in the Auto Subtitles panel.",
+          "Generate accurate captions locally—no cloud upload or character limits.",
+          "Save as <code>.srt</code> for YouTube, Premiere Pro, Resolve, or social platforms.",
+        ],
+      },
+      mp4: {
+        filename: "Final_Video_1080p60.mp4",
+        spec: "DIRECT VIDEO EXPORT",
+        title: "Direct Video (.mp4)",
+        desc: "Fast, hardware-accelerated video export ready for upload—with zero watermarks, clean color grading, and optional burned-in captions.",
+        snippet: `ORPHEUS DIRECT VIDEO EXPORT
+Format:     MP4 (Hardware-Accelerated H.264 / HEVC)
+Layouts:    16:9 Widescreen  |  9:16 Vertical Clips
+Audio:      Clean Stereo AAC
+Watermarks: None  |  Uploads Required: None`,
+        steps: [
+          "Finish cuts, 9:16 vertical framing, colors, and captions in Orpheus.",
+          "Click <strong>Export</strong> and pick your preferred MP4 quality.",
+          "Render right on your PC at full hardware speed, ready to share.",
+        ],
+      },
+    };
+
+    const buttons = Array.from(document.querySelectorAll("[data-export]"));
+    const panel = document.getElementById("pipeline-inspector");
+    const filenameEl = document.getElementById("inspector-filename");
+    const specEl = document.getElementById("inspector-spec");
+    const snippetEl = document.getElementById("inspector-snippet");
+    const titleEl = document.getElementById("inspector-title");
+    const descEl = document.getElementById("inspector-desc");
+    const stepsEl = document.getElementById("inspector-steps");
+
+    if (!buttons.length || !panel) {
+      return;
+    }
+
+    function selectExport(key) {
+      const cfg = TARGETS[key];
+      if (!cfg) {
+        return;
+      }
+      buttons.forEach((btn) => {
+        const active = btn.getAttribute("data-export") === key;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+        if (active) {
+          panel.setAttribute("aria-labelledby", btn.id);
+        }
+      });
+
+      if (filenameEl) filenameEl.textContent = cfg.filename;
+      if (specEl) specEl.textContent = cfg.spec;
+      if (snippetEl) snippetEl.textContent = cfg.snippet;
+      if (titleEl) titleEl.textContent = cfg.title;
+      if (descEl) descEl.textContent = cfg.desc;
+      if (stepsEl) {
+        stepsEl.innerHTML = cfg.steps.map((s) => `<li>${s}</li>`).join("");
+      }
+    }
+
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectExport(btn.getAttribute("data-export"));
+      });
+    });
+  }
+
+  // =========================================================================
+  // 6. Spotlight Surfaces & Product Rail ScrollSpy
+  // =========================================================================
+  function initSpotlights() {
+    const els = Array.from(document.querySelectorAll("[data-spotlight]"));
+    if (!els.length || !window.matchMedia("(pointer: fine)").matches) {
+      return;
+    }
+
+    els.forEach((el) => {
+      let rafId = null;
+      let mx = 0;
+      let my = 0;
+
+      el.addEventListener("pointermove", (event) => {
+        if (prefersReducedMotion) {
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        mx = event.clientX - rect.left;
+        my = event.clientY - rect.top;
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(() => {
+            el.style.setProperty("--mx", `${mx.toFixed(1)}px`);
+            el.style.setProperty("--my", `${my.toFixed(1)}px`);
+            rafId = null;
+          });
+        }
+      }, { passive: true });
+    });
+  }
+
+  function initRailScrollSpy() {
+    const links = Array.from(document.querySelectorAll("[data-section-link]"));
+    if (!links.length || !("IntersectionObserver" in window)) {
+      return;
+    }
+
+    const targets = links
+      .map((l) => document.getElementById(l.getAttribute("data-section-link")))
+      .filter(Boolean);
+
+    if (!targets.length) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) {
+            return;
+          }
+          const activeId = entry.target.id;
+          links.forEach((link) => {
+            link.classList.toggle("is-active", link.getAttribute("data-section-link") === activeId);
+          });
+        });
+      },
+      { rootMargin: "-25% 0px -60% 0px", threshold: 0.01 }
+    );
+
+    targets.forEach((target) => observer.observe(target));
+  }
+
+  // =========================================================================
+  // Bootstrap
+  // =========================================================================
+  initDonations();
+  initTrustDrawer();
+  initWorkspaceTabs();
+  initTimelineScrubber();
+  initExportPipeline();
+  initSpotlights();
+  initRailScrollSpy();
 })();
