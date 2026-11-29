@@ -15,8 +15,8 @@ window.YBV_SOFTWARE = [
     featured: true,
     category: 'Pro Video Editor with Built-In AI',
     installerFilename: 'Orpheus-v1.0.13-Setup.exe',
-    sha256: 'c52c5c791329ca18235aceb4dc4bf9f0bf57de18c6609954b7823e7dea0f50ef',
-    releaseTagUrl: 'https://github.com/YBV/Orpheus/releases/tag/v1.0.13',
+    sha256: '6f3f18f96d21c88fbd5120d91822e207b53372e77c5a4254553b6c90897c8cc4',
+    releaseTagUrl: 'https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13',
     fileMetaLine: 'Orpheus-v1.0.13-Setup.exe • 39 MB • Windows 10/11 64-bit • Free',
     summaryHtml:
       'Turn raw clips into <strong class="hl-blue">Shorts</strong> or full videos in minutes. Everything runs on your PC with <strong class="hl-white">no accounts or limits</strong>.',
@@ -30,12 +30,12 @@ window.YBV_SOFTWARE = [
       { label: 'Premiere / Resolve / VEGAS Export' }
     ],
     downloadUrl:
-      'https://github.com/YBV/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe',
+      'https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe',
     downloadLabel: 'Download for Windows',
     downloadCtaVersion: 'Download Orpheus v1.0.13',
-    sourceUrl: 'https://github.com/YBV/Orpheus',
+    sourceUrl: 'https://github.com/YBV-Software/Orpheus',
     sourceLabel: 'GitHub',
-    releasesUrl: 'https://github.com/YBV/Orpheus/releases',
+    releasesUrl: 'https://github.com/YBV-Software/Orpheus/releases',
     showSpecsButton: true,
     installSteps: [
       {
@@ -59,7 +59,7 @@ window.YBV_SOFTWARE = [
     specs: [
       { label: 'Version', value: 'v1.0.13' },
       { label: 'Installer', value: 'Orpheus-v1.0.13-Setup.exe (39 MB)' },
-      { label: 'SHA-256', value: 'c52c5c791329ca18235aceb4dc4bf9f0bf57de18c6609954b7823e7dea0f50ef' },
+      { label: 'SHA-256', value: '6f3f18f96d21c88fbd5120d91822e207b53372e77c5a4254553b6c90897c8cc4' },
       { label: 'System', value: 'Windows 10 & Windows 11 (64-bit)' },
       { label: 'Local AI Subtitles', value: 'Whisper model downloaded once on first use, then 100% offline' },
       { label: 'Effects & Transitions', value: 'Live color grading, transitions, and visual looks' },
@@ -162,7 +162,7 @@ window.YBV_SOFTWARE = [
       { label: '100% Offline' }
     ],
     downloadUrl: null,
-    sourceUrl: 'https://github.com/YBV',
+    sourceUrl: 'https://github.com/YBV-Software',
     sourceLabel: 'Follow Updates on GitHub',
     showSpecsButton: false
   }

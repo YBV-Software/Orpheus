@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://ybv.github.io/Orpheus/sitemap.xml
+Sitemap: https://ybv-software.github.io/Orpheus/sitemap.xml
