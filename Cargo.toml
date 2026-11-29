@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/*", "xtask"]
 
 [workspace.package]
-version = "1.0.11"
+version = "1.0.12"
 edition = "2024"
 license = "LicenseRef-Orpheus-Proprietary"
 rust-version = "1.95"
