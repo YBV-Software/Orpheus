@@ -381,6 +381,7 @@ fn invoke_all_in_one(app: &mut FilmcraftApp, mut params: Value) -> Result<Value,
         obj.entry("attachments".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_attachments));
         obj.entry("fetchWikimedia".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_fetch_wikimedia));
         obj.entry("ollamaUrl".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_ollama_url));
+        obj.entry("subtitleModel".to_string()).or_insert_with(|| json!(app.ui.ai_tools.subtitle_model));
     }
     let r = app.session.execute("ai.allInOne", params).map_err(|e| e.to_string());
     match &r {
@@ -391,6 +392,21 @@ fn invoke_all_in_one(app: &mut FilmcraftApp, mut params: Value) -> Result<Value,
             } else {
                 app.ui.ai_tools.all_in_one_job = v["job"].as_u64();
                 app.ui.status = tl!("Running Orpheus All-In-One…").into();
+            }
+        }
+        Err(e) => app.ui.status = e.clone(),
+    }
+    r
+}
+
+fn invoke_all_in_one_choice(app: &mut FilmcraftApp, params: Value) -> Result<Value, String> {
+    let r = app.session.execute("ai.allInOneChoice", params).map_err(|e| e.to_string());
+    match &r {
+        Ok(v) => {
+            if v["choice"].as_str() == Some("download") {
+                app.ui.status = tl!("Downloading Whisper AI…").into();
+            } else {
+                app.ui.status = tl!("Continuing without Speech AI…").into();
             }
         }
         Err(e) => app.ui.status = e.clone(),
@@ -854,6 +870,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         "ai.autoReframe" => return invoke_auto_reframe(app, params),
         "ai.removeBackground" => return invoke_bg_removal(app, params),
         "ai.allInOne" => return invoke_all_in_one(app, params),
+        "ai.allInOneChoice" => return invoke_all_in_one_choice(app, params),
         "ai.vodChapters" => return invoke_vod_chapters(app, params),
         "ai.downloadBgModel" => {
             app.ui.ai_tools.bg_model_download_error = None;

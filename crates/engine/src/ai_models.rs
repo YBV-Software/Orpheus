@@ -398,6 +398,54 @@ fn model_search_dirs(override_dir: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
+/// Compact Whisper speech model downloaded on demand when an All-In-One prompt needs speech AI
+/// and no Whisper model is installed locally yet (~142 MiB / 148 MB).
+pub const COMPACT_WHISPER_MODEL_ID: &str = "base";
+
+/// Locate an installed Whisper GGML model in `<models_dir>` (or `override_dir`), preferring
+/// `preferred_model` when present and otherwise returning any installed entry in
+/// [`crate::subtitles::WHISPER_MODELS`].
+pub fn detect_whisper_model(preferred_model: Option<&str>, override_dir: Option<&Path>) -> Option<(&'static str, PathBuf)> {
+    let dir = override_dir.map(Path::to_path_buf).or_else(crate::transcript::models_dir)?;
+    if let Some(pref) = preferred_model
+        && let Some(spec) = crate::subtitles::find_model(pref)
+        && crate::subtitles::is_model_installed(&dir, spec)
+    {
+        return Some((spec.id, crate::subtitles::model_path_in(&dir, spec)));
+    }
+    for spec in crate::subtitles::WHISPER_MODELS {
+        if crate::subtitles::is_model_installed(&dir, spec) {
+            return Some((spec.id, crate::subtitles::model_path_in(&dir, spec)));
+        }
+    }
+    None
+}
+
+/// Approximate download size (MiB) displayed to users when prompting to download a Whisper model.
+pub fn whisper_model_prompt_mb(model_id: &str) -> u64 {
+    if model_id.eq_ignore_ascii_case("base") {
+        return 142;
+    }
+    crate::subtitles::find_model(model_id).map_or(142, |spec| spec.approx_mb)
+}
+
+/// Kick off an asynchronous Whisper download through the existing subtitle engine/model commands:
+/// installs `whisper-cli` first when absent, otherwise downloads the requested GGML model file.
+pub fn start_whisper_download(s: &mut Session, model_id: &str) -> Result<Value> {
+    if crate::subtitles::resolve_whisper_cli().is_none() {
+        let mut res = s.execute("ai.downloadSubtitleEngine", json!({"force": false}))?;
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("downloadPhase".into(), json!("engine"));
+        }
+        return Ok(res);
+    }
+    let mut res = s.execute("ai.downloadSubtitleModel", json!({"model": model_id}))?;
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("downloadPhase".into(), json!("model"));
+    }
+    Ok(res)
+}
+
 /// Locate a cached local `.onnx` file for `kind` in `<data_dir>/models/` or `<exe_dir>/models/`.
 pub fn detect_model(kind: AiModelKind, override_dir: Option<&Path>) -> Option<PathBuf> {
     for dir in model_search_dirs(override_dir) {

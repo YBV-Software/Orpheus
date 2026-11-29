@@ -15,7 +15,7 @@ window.YBV_SOFTWARE = [
     featured: true,
     category: 'Pro Video Editor with Built-In AI',
     installerFilename: 'Orpheus-v1.0.11-Setup.exe',
-    sha256: '86f8abef6c8cdbdc23c40e0bb96019b6ce72a24eebc2023aae641e8de928938f',
+    sha256: '71b4272127c06ea56e743747f893781f924e0c46ba5ef435ff030f430cacee4b',
     releaseTagUrl: 'https://github.com/hertzwaG/Orpheus/releases/tag/v1.0.11',
     fileMetaLine: 'Orpheus-v1.0.11-Setup.exe • 39 MB • Windows 10/11 64-bit • Free',
     summaryHtml:
@@ -58,7 +58,7 @@ window.YBV_SOFTWARE = [
     specs: [
       { label: 'Version', value: 'v1.0.11' },
       { label: 'Installer', value: 'Orpheus-v1.0.11-Setup.exe (39 MB)' },
-      { label: 'SHA-256', value: '86f8abef6c8cdbdc23c40e0bb96019b6ce72a24eebc2023aae641e8de928938f' },
+      { label: 'SHA-256', value: '71b4272127c06ea56e743747f893781f924e0c46ba5ef435ff030f430cacee4b' },
       { label: 'System', value: 'Windows 10 & Windows 11 (64-bit)' },
       { label: 'Local AI Subtitles', value: 'Whisper model downloaded once on first use, then 100% offline' },
       { label: 'Effects & Transitions', value: 'Live color grading, transitions, and visual looks' },

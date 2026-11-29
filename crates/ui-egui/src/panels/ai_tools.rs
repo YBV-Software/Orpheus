@@ -379,7 +379,11 @@ pub fn show_toast_overlay(app: &mut FilmcraftApp, ctx: &egui::Context) {
                             } else if app.ui.ai_tools.viral_clips_job.is_some() {
                                 tl!("Analyzing viral clips…")
                             } else if app.ui.ai_tools.all_in_one_job.is_some() {
-                                tl!("Running Orpheus All-In-One…")
+                                if let Some(wp) = filmcraft_engine::all_in_one::active_whisper_prompt(&app.session) {
+                                    if wp.downloading { tl!("Downloading Whisper AI…") } else { tl!("Whisper AI model needed — choose Download or Skip") }
+                                } else {
+                                    tl!("Running Orpheus All-In-One…")
+                                }
                             } else if app.ui.ai_tools.vod_chapters_job.is_some() {
                                 tl!("Chapterizing stream VOD…")
                             } else if app.ui.ai_tools.silence_job.is_some() {
@@ -1683,6 +1687,10 @@ fn draw_all_in_one_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         });
 
         ui.add_space(2.0);
+        if let Some(wp) = filmcraft_engine::all_in_one::active_whisper_prompt(&app.session) {
+            draw_all_in_one_whisper_banner(app, ui, t, &wp);
+            return;
+        }
         if let Some(prog) = active_job_progress(app, app.ui.ai_tools.all_in_one_job) {
             let shown = nonblocking_progress_status(&prog, tl!("Running Orpheus All-In-One…"));
             draw_job_bar(ui, &mut app.auto, t, prog.fraction(), &shown, &prog, "ai.allInOne.cancel");
@@ -1713,6 +1721,89 @@ fn draw_all_in_one_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ui.add(egui::Label::new(egui::RichText::new(joined).font(Tokens::ui(10.5)).color(Color32::from_rgb(0x34, 0xD3, 0x99))).wrap());
         }
     });
+}
+
+fn draw_all_in_one_whisper_banner(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens, wp: &filmcraft_engine::all_in_one::WhisperModelPromptState) {
+    let border = if wp.downloading { Color32::from_rgb(0x2F, 0x6F, 0xED) } else { Color32::from_rgb(0xE0, 0x9A, 0x3C) };
+    let bg = if app.ui.dark { Color32::from_rgb(0x1B, 0x1A, 0x24) } else { t.control_surface };
+    let features = if wp.requested_features.is_empty() { "Speech AI".to_string() } else { wp.requested_features.join(", ") };
+    let mut trigger_choice: Option<&'static str> = None;
+
+    egui::Frame::new().fill(bg).stroke(Stroke::new(1.1, border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(10, 8)).show(
+        ui,
+        |ui| {
+            ui.set_width((ui.available_width() - 4.0).max(40.0));
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let header = if wp.downloading {
+                format!("Downloading Whisper AI ({}, ~{} MB)…", wp.model_id, wp.approx_mb)
+            } else {
+                format!("Offline Whisper AI model needed (~{} MB for {})", wp.approx_mb, wp.model_id)
+            };
+            ui.label(egui::RichText::new(header).font(Tokens::semibold(11.5)).color(border));
+
+            let desc = if wp.downloading {
+                format!("Requested for {features}. Orpheus All-In-One will resume automatically once finished.")
+            } else {
+                format!("Requested for {features}. Download the offline speech model now, or skip Speech AI and finish the remaining steps.")
+            };
+            ui.add(egui::Label::new(egui::RichText::new(desc).font(Tokens::ui(10.5)).color(t.text_dim)).wrap());
+
+            if let Some(ref err) = wp.download_error
+                && !wp.downloading
+            {
+                ui.add(egui::Label::new(egui::RichText::new(format!("Download failed: {err}")).font(Tokens::ui(10.5)).color(t.danger)).wrap());
+            }
+
+            if wp.downloading {
+                let pct = (wp.download_progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+                let txt = if wp.download_status.is_empty() { format!("Downloading… {pct}%") } else { format!("{} ({pct}%)", wp.download_status) };
+                ui.add(egui::ProgressBar::new(wp.download_progress).text(txt).fill(border));
+                let cancel_r = ui.add(
+                    egui::Button::new(egui::RichText::new(tl!("Cancel Download")).font(Tokens::ui(10.5)).color(t.text))
+                        .fill(t.control_surface)
+                        .stroke(Stroke::new(1.0, t.control_border))
+                        .corner_radius(CornerRadius::same(5)),
+                );
+                app.auto.add("ai.allInOne.whisperCancel", cancel_r.rect, tl!("Cancel Download"));
+                if cancel_r.clicked()
+                    && let Some(dl_id) = wp.download_job_id
+                    && let Some(j) = app.session.jobs.iter().find(|j| j.id == dl_id)
+                {
+                    j.progress.cancel.store(true, Ordering::Relaxed);
+                }
+            } else {
+                let dl_label = format!("Download Whisper AI (~{} MB) & Continue", wp.approx_mb);
+                let skip_label = tl!("Continue Without Speech AI");
+                let dl_btn = ui.add_sized(
+                    vec2(ui.available_width(), 28.0),
+                    egui::Button::new(egui::RichText::new(&dl_label).font(Tokens::semibold(11.5)).color(Color32::WHITE))
+                        .fill(Color32::from_rgb(0x2F, 0x6F, 0xED))
+                        .corner_radius(CornerRadius::same(6)),
+                );
+                app.auto.add("ai.allInOne.whisperDownload", dl_btn.rect, &dl_label);
+                if dl_btn.clicked() {
+                    trigger_choice = Some("download");
+                }
+
+                let skip_btn = ui.add_sized(
+                    vec2(ui.available_width(), 26.0),
+                    egui::Button::new(egui::RichText::new(skip_label).font(Tokens::semibold(11.0)).color(t.text))
+                        .fill(t.control_surface)
+                        .stroke(Stroke::new(1.0, t.control_border))
+                        .corner_radius(CornerRadius::same(6)),
+                );
+                app.auto.add("ai.allInOne.whisperSkip", skip_btn.rect, skip_label);
+                if skip_btn.clicked() {
+                    trigger_choice = Some("skip");
+                }
+            }
+        },
+    );
+
+    if let Some(choice) = trigger_choice {
+        let ctx = ui.ctx().clone();
+        let _ = crate::menus::invoke(app, &ctx, "ai.allInOneChoice", json!({ "job": wp.job_id, "choice": choice, "model": wp.model_id }));
+    }
 }
 
 fn trigger_density_label(d: TriggerDensity) -> &'static str {

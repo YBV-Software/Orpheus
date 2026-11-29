@@ -80,6 +80,21 @@ struct PreparedAllInOneOutput {
     attachments: Vec<PreparedAttachment>,
 }
 
+/// Snapshot of an All-In-One pipeline paused waiting for (or downloading) the offline Whisper AI model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelPromptState {
+    pub job_id: u64,
+    pub model_id: String,
+    pub approx_mb: u64,
+    pub requested_features: Vec<String>,
+    pub downloading: bool,
+    pub download_job_id: Option<u64>,
+    pub download_progress: f32,
+    pub download_status: String,
+    pub download_error: Option<String>,
+}
+
 /// Sequential execution stage for an async multi-step Orpheus All-In-One prompt pipeline.
 ///
 /// Guarantees that timeline-mutating background jobs (`PendingSilenceJob` -> `PendingAudioEnhanceJob`
@@ -96,6 +111,8 @@ enum PipelineStage {
     AudioOps,
     AutoReframe,
     BgRemoval,
+    AwaitingWhisperModel,
+    DownloadingWhisperModel,
     Subtitles,
     VodChapters,
     ViralClips,
@@ -117,6 +134,14 @@ pub struct PendingAllInOneJob {
     waiting_on_job: Option<u64>,
     waiting_step_success: Option<String>,
     waiting_step_fail_prefix: Option<String>,
+    preferred_whisper_model: Option<String>,
+    resolved_whisper_model: Option<String>,
+    models_dir_override: Option<std::path::PathBuf>,
+    resume_stage: Option<PipelineStage>,
+    skip_speech_ai: bool,
+    user_requested_whisper_download: bool,
+    whisper_download_model: String,
+    whisper_download_error: Option<String>,
     steps_applied: Vec<String>,
     attachments_imported: usize,
     started_at: web_time::Instant,
@@ -696,6 +721,297 @@ fn poll_child_queues(s: &mut Session) {
     crate::smart_triggers::poll(s);
 }
 
+fn seq_has_subtitles(s: &Session, seq_id: Option<ItemId>) -> bool {
+    seq_id.and_then(|id| s.project.sequence(id)).is_some_and(|q| crate::viral_clips::sequence_has_subtitles(&s.project, q))
+}
+
+fn requested_speech_features(plan: &AllInOnePlan) -> Vec<String> {
+    let mut out = Vec::new();
+    if plan.run_subtitles {
+        out.push("Subtitles".to_string());
+    }
+    if plan.run_vod_chapters {
+        out.push("VOD Chapters".to_string());
+    }
+    if plan.run_viral_clips {
+        out.push("Viral Clips".to_string());
+    }
+    out
+}
+
+/// Return the currently active All-In-One Whisper model choice/download prompt, if any.
+pub fn active_whisper_prompt(s: &Session) -> Option<WhisperModelPromptState> {
+    let pj = s.all_in_one_jobs.iter().find(|j| matches!(j.stage, PipelineStage::AwaitingWhisperModel | PipelineStage::DownloadingWhisperModel))?;
+    let downloading = pj.stage == PipelineStage::DownloadingWhisperModel;
+    let download_job_id = if downloading { pj.waiting_on_job } else { None };
+    let (download_progress, download_status) = download_job_id
+        .and_then(|id| s.jobs.iter().find(|j| j.id == id))
+        .map_or_else(|| (0.0, String::new()), |j| (j.progress.fraction().clamp(0.0, 1.0), lock(&j.progress.status).clone()));
+    let requested_features = pj.plan.as_ref().map_or_else(Vec::new, requested_speech_features);
+    let model_id = pj.whisper_download_model.clone();
+    let approx_mb = crate::ai_models::whisper_model_prompt_mb(&model_id);
+    Some(WhisperModelPromptState {
+        job_id: pj.job,
+        model_id,
+        approx_mb,
+        requested_features,
+        downloading,
+        download_job_id,
+        download_progress,
+        download_status,
+        download_error: pj.whisper_download_error.clone(),
+    })
+}
+
+fn ensure_whisper_or_pause(s: &mut Session, pj: &mut PendingAllInOneJob, resume_at: PipelineStage) -> Option<String> {
+    if let Some((installed_id, _)) = crate::ai_models::detect_whisper_model(pj.preferred_whisper_model.as_deref(), pj.models_dir_override.as_deref()) {
+        let id = installed_id.to_string();
+        pj.resolved_whisper_model = Some(id.clone());
+        return Some(id);
+    }
+    pj.resume_stage = Some(resume_at);
+    pj.stage = PipelineStage::AwaitingWhisperModel;
+    if let Some(mj) = s.jobs.iter().find(|j| j.id == pj.job) {
+        let mb = crate::ai_models::whisper_model_prompt_mb(&pj.whisper_download_model);
+        *lock(&mj.progress.status) = format!("Whisper AI model (~{mb} MB) needed — choose Download or Skip");
+    }
+    None
+}
+
+fn step_subtitles(s: &mut Session, pj: &mut PendingAllInOneJob, plan: &AllInOnePlan) -> bool {
+    if !plan.run_subtitles {
+        pj.stage = PipelineStage::VodChapters;
+        return false;
+    }
+    if pj.skip_speech_ai {
+        pj.steps_applied.push("Skipped AI Subtitles (continued without Speech AI)".into());
+        pj.stage = PipelineStage::VodChapters;
+        return false;
+    }
+    let Some(model_id) = ensure_whisper_or_pause(s, pj, PipelineStage::Subtitles) else {
+        return true;
+    };
+    pj.user_requested_whisper_download = false;
+    pj.stage = PipelineStage::VodChapters;
+    let mut params = json!({"wait": false, "model": model_id});
+    if let Some(lang) = &plan.subtitle_language {
+        params["language"] = json!(lang);
+    }
+    let ok_label = match &plan.subtitle_language {
+        Some(lang) => format!("Generated AI Subtitles ({lang})"),
+        None => "Generated AI Subtitles".into(),
+    };
+    match s.execute("ai.generateSubtitles", params) {
+        Ok(v) => {
+            if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
+                pj.waiting_on_job = Some(child_id);
+                pj.waiting_step_success = Some(ok_label);
+                pj.waiting_step_fail_prefix = Some("AI Subtitles failed".into());
+                return true;
+            }
+            pj.steps_applied.push(ok_label);
+        }
+        Err(e) => pj.steps_applied.push(format!("AI Subtitles failed: {e}")),
+    }
+    false
+}
+
+fn step_vod_chapters(s: &mut Session, pj: &mut PendingAllInOneJob, plan: &AllInOnePlan) -> bool {
+    if !plan.run_vod_chapters {
+        pj.stage = PipelineStage::ViralClips;
+        return false;
+    }
+    let has_subs = seq_has_subtitles(s, pj.seq_id);
+    if !pj.skip_speech_ai && !has_subs {
+        let Some(model_id) = ensure_whisper_or_pause(s, pj, PipelineStage::VodChapters) else {
+            return true;
+        };
+        if pj.user_requested_whisper_download {
+            pj.user_requested_whisper_download = false;
+            let mut sub_params = json!({"wait": false, "model": model_id});
+            if let Some(lang) = &plan.subtitle_language {
+                sub_params["language"] = json!(lang);
+            }
+            if let Ok(v) = s.execute("ai.generateSubtitles", sub_params)
+                && let Some(child_id) = v.get("job").and_then(Value::as_u64)
+            {
+                pj.waiting_on_job = Some(child_id);
+                pj.waiting_step_success = Some("Transcribed speech for VOD chapters".into());
+                pj.waiting_step_fail_prefix = Some("Speech transcription skipped".into());
+                return true;
+            }
+        }
+    }
+    pj.stage = PipelineStage::ViralClips;
+    let label = if pj.skip_speech_ai && !has_subs { "Stream VOD Chapterizer (visual-only)" } else { "Stream VOD Chapterizer" };
+    if let Ok(v) = s.execute("ai.vodChapters", json!({"wait": false})) {
+        if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
+            pj.waiting_on_job = Some(child_id);
+            pj.waiting_step_success = Some(label.into());
+            pj.waiting_step_fail_prefix = None;
+            return true;
+        }
+        pj.steps_applied.push(label.into());
+    }
+    false
+}
+
+fn step_viral_clips(s: &mut Session, pj: &mut PendingAllInOneJob, plan: &AllInOnePlan) -> bool {
+    if !plan.run_viral_clips {
+        pj.stage = PipelineStage::SmartTriggers;
+        return false;
+    }
+    let has_subs = seq_has_subtitles(s, pj.seq_id);
+    if pj.skip_speech_ai && !has_subs {
+        pj.steps_applied.push("Skipped AI Viral Clip Finder (continued without Speech AI)".into());
+        pj.stage = PipelineStage::SmartTriggers;
+        return false;
+    }
+    let mut params = json!({"wait": false});
+    if pj.skip_speech_ai {
+        params["autoTranscribe"] = json!(false);
+    } else if !has_subs {
+        let Some(model_id) = ensure_whisper_or_pause(s, pj, PipelineStage::ViralClips) else {
+            return true;
+        };
+        params["model"] = json!(model_id);
+    }
+    pj.stage = PipelineStage::SmartTriggers;
+    if let Ok(v) = s.execute("ai.findViralClips", params) {
+        if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
+            pj.waiting_on_job = Some(child_id);
+            pj.waiting_step_success = Some("AI Viral Clip Finder".into());
+            pj.waiting_step_fail_prefix = None;
+            return true;
+        }
+        pj.steps_applied.push("AI Viral Clip Finder".into());
+    }
+    false
+}
+
+fn step_smart_triggers(s: &mut Session, pj: &mut PendingAllInOneJob, plan: &AllInOnePlan) -> bool {
+    pj.stage = PipelineStage::FinalVisualsAndText;
+    if !plan.run_smart_triggers {
+        return false;
+    }
+    if pj.skip_speech_ai && !seq_has_subtitles(s, pj.seq_id) {
+        pj.steps_applied.push("Skipped AI Smart Triggers (continued without Speech AI)".into());
+        return false;
+    }
+    let mut params = json!({"wait": false});
+    if let Some(ref model_id) = pj.resolved_whisper_model {
+        params["model"] = json!(model_id);
+    }
+    if let Ok(v) = s.execute("ai.applySmartTriggers", params) {
+        if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
+            pj.waiting_on_job = Some(child_id);
+            pj.waiting_step_success = Some("AI Smart Triggers".into());
+            pj.waiting_step_fail_prefix = None;
+            return true;
+        }
+        pj.steps_applied.push("AI Smart Triggers".into());
+    }
+    false
+}
+
+fn handle_paused_or_waiting(s: &mut Session, i: usize, master_id: u64) -> bool {
+    // 1. Paused awaiting user choice (Download vs. Skip): automatically resume if the Whisper
+    //    model file becomes available on disk in the meantime.
+    if s.all_in_one_jobs[i].stage == PipelineStage::AwaitingWhisperModel {
+        let pref = s.all_in_one_jobs[i].preferred_whisper_model.clone();
+        let ov = s.all_in_one_jobs[i].models_dir_override.clone();
+        if let Some((installed_id, _)) = crate::ai_models::detect_whisper_model(pref.as_deref(), ov.as_deref()) {
+            let pj = &mut s.all_in_one_jobs[i];
+            pj.resolved_whisper_model = Some(installed_id.to_string());
+            pj.whisper_download_error = None;
+            pj.stage = pj.resume_stage.unwrap_or(PipelineStage::Subtitles);
+            if let Some(mj) = s.jobs.iter().find(|j| j.id == master_id) {
+                *lock(&mj.progress.status) = "Whisper AI ready — resuming pipeline…".into();
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // 2. Waiting on an active child background job (including Whisper download).
+    let Some(child_id) = s.all_in_one_jobs[i].waiting_on_job else {
+        return false;
+    };
+    if is_child_job_active(s, child_id) {
+        let child_info = s.jobs.iter().find(|j| j.id == child_id).map(|j| (lock(&j.progress.status).clone(), j.progress.fraction()));
+        if let Some((child_status, child_frac)) = child_info
+            && let Some(mj) = s.jobs.iter().find(|j| j.id == master_id)
+        {
+            if !child_status.is_empty() {
+                *lock(&mj.progress.status) = child_status;
+            }
+            let done_pct = (15.0 + child_frac.clamp(0.0, 1.0) * 80.0).round() as u64;
+            mj.progress.done.store(done_pct.min(95), Ordering::Relaxed);
+        }
+        return true;
+    }
+
+    let cancelled = s.jobs.iter().find(|j| j.id == child_id).is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
+    let err = child_job_error(s, child_id).or_else(|| cancelled.then(|| "Download cancelled".to_string()));
+    if s.all_in_one_jobs[i].stage == PipelineStage::DownloadingWhisperModel {
+        s.all_in_one_jobs[i].waiting_on_job = None;
+        if let Some(e) = err {
+            s.all_in_one_jobs[i].whisper_download_error = Some(e.clone());
+            s.all_in_one_jobs[i].stage = PipelineStage::AwaitingWhisperModel;
+            if let Some(mj) = s.jobs.iter().find(|j| j.id == master_id) {
+                *lock(&mj.progress.status) = format!("Whisper download failed: {e}");
+            }
+            return true;
+        }
+        let target_model = s.all_in_one_jobs[i].whisper_download_model.clone();
+        let ov = s.all_in_one_jobs[i].models_dir_override.clone();
+        if let Some((installed_id, _)) = crate::ai_models::detect_whisper_model(Some(&target_model), ov.as_deref()) {
+            let pj = &mut s.all_in_one_jobs[i];
+            pj.resolved_whisper_model = Some(installed_id.to_string());
+            pj.whisper_download_error = None;
+            pj.stage = pj.resume_stage.unwrap_or(PipelineStage::Subtitles);
+            if let Some(mj) = s.jobs.iter().find(|j| j.id == master_id) {
+                *lock(&mj.progress.status) = "Whisper AI downloaded — resuming pipeline…".into();
+            }
+            return false;
+        }
+        // Engine downloaded first; now start the GGML model file download automatically.
+        match s.execute("ai.downloadSubtitleModel", json!({"model": target_model})) {
+            Ok(v) => {
+                if let Some(next_dl) = v.get("job").and_then(Value::as_u64) {
+                    s.all_in_one_jobs[i].waiting_on_job = Some(next_dl);
+                    return true;
+                }
+                let pj = &mut s.all_in_one_jobs[i];
+                pj.resolved_whisper_model = Some(target_model);
+                pj.whisper_download_error = None;
+                pj.stage = pj.resume_stage.unwrap_or(PipelineStage::Subtitles);
+                return false;
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                s.all_in_one_jobs[i].whisper_download_error = Some(msg.clone());
+                s.all_in_one_jobs[i].stage = PipelineStage::AwaitingWhisperModel;
+                if let Some(mj) = s.jobs.iter().find(|j| j.id == master_id) {
+                    *lock(&mj.progress.status) = format!("Whisper download failed: {msg}");
+                }
+                return true;
+            }
+        }
+    }
+
+    let pj = &mut s.all_in_one_jobs[i];
+    pj.waiting_on_job = None;
+    let ok_label = pj.waiting_step_success.take();
+    let fail_prefix = pj.waiting_step_fail_prefix.take();
+    match (err, ok_label, fail_prefix) {
+        (None, Some(lbl), _) => pj.steps_applied.push(lbl),
+        (Some(e), _, Some(prefix)) => pj.steps_applied.push(format!("{prefix}: {e}")),
+        _ => {}
+    }
+    false
+}
+
 fn is_child_job_active(s: &Session, child_id: u64) -> bool {
     let job_running = s.jobs.iter().find(|j| j.id == child_id).is_some_and(|j| !j.progress.finished.load(Ordering::Relaxed));
     if job_running {
@@ -879,71 +1195,25 @@ fn advance_pipeline_step(s: &mut Session, pj: &mut PendingAllInOneJob) {
                     pj.steps_applied.push("AI Background Removal".into());
                 }
             }
+            PipelineStage::AwaitingWhisperModel | PipelineStage::DownloadingWhisperModel => return,
             PipelineStage::Subtitles => {
-                pj.stage = PipelineStage::VodChapters;
-                if plan.run_subtitles {
-                    let mut params = json!({"wait": false});
-                    if let Some(lang) = &plan.subtitle_language {
-                        params["language"] = json!(lang);
-                    }
-                    let ok_label = match &plan.subtitle_language {
-                        Some(lang) => format!("Generated AI Subtitles ({lang})"),
-                        None => "Generated AI Subtitles".into(),
-                    };
-                    match s.execute("ai.generateSubtitles", params) {
-                        Ok(v) => {
-                            if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
-                                pj.waiting_on_job = Some(child_id);
-                                pj.waiting_step_success = Some(ok_label);
-                                pj.waiting_step_fail_prefix = Some("AI Subtitles failed".into());
-                                return;
-                            }
-                            pj.steps_applied.push(ok_label);
-                        }
-                        Err(e) => pj.steps_applied.push(format!("AI Subtitles failed: {e}")),
-                    }
+                if step_subtitles(s, pj, &plan) {
+                    return;
                 }
             }
             PipelineStage::VodChapters => {
-                pj.stage = PipelineStage::ViralClips;
-                if plan.run_vod_chapters
-                    && let Ok(v) = s.execute("ai.vodChapters", json!({"wait": false}))
-                {
-                    if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
-                        pj.waiting_on_job = Some(child_id);
-                        pj.waiting_step_success = Some("Stream VOD Chapterizer".into());
-                        pj.waiting_step_fail_prefix = None;
-                        return;
-                    }
-                    pj.steps_applied.push("Stream VOD Chapterizer".into());
+                if step_vod_chapters(s, pj, &plan) {
+                    return;
                 }
             }
             PipelineStage::ViralClips => {
-                pj.stage = PipelineStage::SmartTriggers;
-                if plan.run_viral_clips
-                    && let Ok(v) = s.execute("ai.findViralClips", json!({"wait": false}))
-                {
-                    if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
-                        pj.waiting_on_job = Some(child_id);
-                        pj.waiting_step_success = Some("AI Viral Clip Finder".into());
-                        pj.waiting_step_fail_prefix = None;
-                        return;
-                    }
-                    pj.steps_applied.push("AI Viral Clip Finder".into());
+                if step_viral_clips(s, pj, &plan) {
+                    return;
                 }
             }
             PipelineStage::SmartTriggers => {
-                pj.stage = PipelineStage::FinalVisualsAndText;
-                if plan.run_smart_triggers
-                    && let Ok(v) = s.execute("ai.applySmartTriggers", json!({"wait": false}))
-                {
-                    if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
-                        pj.waiting_on_job = Some(child_id);
-                        pj.waiting_step_success = Some("AI Smart Triggers".into());
-                        pj.waiting_step_fail_prefix = None;
-                        return;
-                    }
-                    pj.steps_applied.push("AI Smart Triggers".into());
+                if step_smart_triggers(s, pj, &plan) {
+                    return;
                 }
             }
             PipelineStage::FinalVisualsAndText => {
@@ -1027,39 +1297,19 @@ pub fn poll(s: &mut Session) {
             s.all_in_one_jobs[i].stage = PipelineStage::AttachmentsAndPreCuts;
         }
 
-        // If waiting on a child background job, check whether it has finished and committed.
-        if let Some(child_id) = s.all_in_one_jobs[i].waiting_on_job {
-            if is_child_job_active(s, child_id) {
-                let child_info = s.jobs.iter().find(|j| j.id == child_id).map(|j| (lock(&j.progress.status).clone(), j.progress.fraction()));
-                if let Some((child_status, child_frac)) = child_info
-                    && let Some(mj) = s.jobs.iter().find(|j| j.id == master_id)
-                {
-                    if !child_status.is_empty() {
-                        *lock(&mj.progress.status) = child_status;
-                    }
-                    let done_pct = (15.0 + child_frac.clamp(0.0, 1.0) * 80.0).round() as u64;
-                    mj.progress.done.store(done_pct.min(95), Ordering::Relaxed);
-                }
-                i += 1;
-                continue;
-            }
-            let err = child_job_error(s, child_id);
-            let pj = &mut s.all_in_one_jobs[i];
-            pj.waiting_on_job = None;
-            let ok_label = pj.waiting_step_success.take();
-            let fail_prefix = pj.waiting_step_fail_prefix.take();
-            match (err, ok_label, fail_prefix) {
-                (None, Some(lbl), _) => pj.steps_applied.push(lbl),
-                (Some(e), _, Some(prefix)) => pj.steps_applied.push(format!("{prefix}: {e}")),
-                _ => {}
-            }
+        // Handle AwaitingWhisperModel pause, Whisper download progress, or active child job wait.
+        if handle_paused_or_waiting(s, i, master_id) {
+            i += 1;
+            continue;
         }
 
         // Temporarily take `pj` out of `s.all_in_one_jobs` so `advance_pipeline_step` can mutate `s`.
         let mut pj = s.all_in_one_jobs.remove(i);
         advance_pipeline_step(s, &mut pj);
 
-        if pj.waiting_on_job.is_some() && pj.stage != PipelineStage::Done {
+        if (pj.waiting_on_job.is_some() || matches!(pj.stage, PipelineStage::AwaitingWhisperModel | PipelineStage::DownloadingWhisperModel))
+            && pj.stage != PipelineStage::Done
+        {
             s.all_in_one_jobs.insert(i, pj);
             i += 1;
             continue;
@@ -1105,6 +1355,8 @@ fn all_in_one_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let ollama_url = str_p(p, "ollamaUrl").unwrap_or("").to_string();
+    let preferred_whisper_model = str_p(p, "subtitleModel").map(str::to_string);
+    let skip_speech_ai = bool_p(p, "skipSpeechAi").unwrap_or(false);
 
     let id = next_job_id(s);
     let prog = Arc::new(Progress::default());
@@ -1128,6 +1380,14 @@ fn all_in_one_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         waiting_on_job: None,
         waiting_step_success: None,
         waiting_step_fail_prefix: None,
+        preferred_whisper_model,
+        resolved_whisper_model: None,
+        models_dir_override: None,
+        resume_stage: None,
+        skip_speech_ai,
+        user_requested_whisper_download: false,
+        whisper_download_model: crate::ai_models::COMPACT_WHISPER_MODEL_ID.to_string(),
+        whisper_download_error: None,
         steps_applied: Vec::new(),
         attachments_imported: 0,
         started_at: web_time::Instant::now(),
@@ -1248,11 +1508,81 @@ fn status_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         })
     });
     let pending_prompts: Vec<String> = s.all_in_one_jobs.iter().map(|j| j.prompt.clone()).collect();
+    let whisper_prompt = active_whisper_prompt(s);
     Ok(json!({
         "jobState": job_state,
         "report": report,
         "pendingPrompts": pending_prompts,
+        "whisperPrompt": whisper_prompt,
     }))
+}
+
+fn choice_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "ai.allInOneChoice";
+    let choice = str_p(p, "choice").ok_or_else(|| bad(cmd, "missing `choice` (`download` or `skip`)"))?.trim().to_ascii_lowercase();
+    let target_job = u64_p(p, "job");
+    let idx = s
+        .all_in_one_jobs
+        .iter()
+        .position(|j| j.stage == PipelineStage::AwaitingWhisperModel && target_job.is_none_or(|id| j.job == id))
+        .ok_or_else(|| bad(cmd, "no All-In-One job is awaiting a Whisper model choice"))?;
+    let master_id = s.all_in_one_jobs[idx].job;
+
+    match choice.as_str() {
+        "skip" | "continue_without_speech" | "without_speech" => {
+            let pj = &mut s.all_in_one_jobs[idx];
+            pj.skip_speech_ai = true;
+            pj.whisper_download_error = None;
+            pj.stage = pj.resume_stage.unwrap_or(PipelineStage::Subtitles);
+            if let Some(mj) = s.jobs.iter().find(|j| j.id == master_id) {
+                *lock(&mj.progress.status) = "Continuing without Speech AI…".into();
+            }
+            poll(s);
+            Ok(json!({ "job": master_id, "choice": "skip", "resumed": true }))
+        }
+        "download" | "download_and_continue" => {
+            let model_id = str_p(p, "model").map(str::trim).filter(|m| !m.is_empty()).unwrap_or(crate::ai_models::COMPACT_WHISPER_MODEL_ID).to_string();
+            let ov = s.all_in_one_jobs[idx].models_dir_override.clone();
+            {
+                let pj = &mut s.all_in_one_jobs[idx];
+                pj.whisper_download_model = model_id.clone();
+                pj.user_requested_whisper_download = true;
+                pj.whisper_download_error = None;
+            }
+            if let Some((installed_id, _)) = crate::ai_models::detect_whisper_model(Some(&model_id), ov.as_deref()) {
+                let pj = &mut s.all_in_one_jobs[idx];
+                pj.resolved_whisper_model = Some(installed_id.to_string());
+                pj.stage = pj.resume_stage.unwrap_or(PipelineStage::Subtitles);
+                poll(s);
+                return Ok(json!({ "job": master_id, "choice": "download", "installed": true, "model": installed_id, "resumed": true }));
+            }
+            match crate::ai_models::start_whisper_download(s, &model_id) {
+                Ok(v) => {
+                    if let Some(dl_id) = v.get("job").and_then(Value::as_u64) {
+                        let pj = &mut s.all_in_one_jobs[idx];
+                        pj.waiting_on_job = Some(dl_id);
+                        pj.stage = PipelineStage::DownloadingWhisperModel;
+                        if let Some(mj) = s.jobs.iter().find(|j| j.id == master_id) {
+                            *lock(&mj.progress.status) = format!("Downloading Whisper AI ({model_id})…");
+                        }
+                        Ok(json!({ "job": master_id, "choice": "download", "downloadJob": dl_id, "model": model_id }))
+                    } else {
+                        let pj = &mut s.all_in_one_jobs[idx];
+                        pj.resolved_whisper_model = Some(model_id.clone());
+                        pj.stage = pj.resume_stage.unwrap_or(PipelineStage::Subtitles);
+                        poll(s);
+                        Ok(json!({ "job": master_id, "choice": "download", "installed": true, "model": model_id, "resumed": true }))
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    s.all_in_one_jobs[idx].whisper_download_error = Some(msg.clone());
+                    Err(e)
+                }
+            }
+        }
+        _ => Err(bad(cmd, format!("unknown choice `{choice}` (expected `download` or `skip`)"))),
+    }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -1262,7 +1592,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Orpheus All-In-One…",
             menu: &[],
             shortcut: None,
-            params: r#"{"prompt":str?,"attachments":[str]?,"ollamaUrl":str?,"wait":bool?}"#,
+            params: r#"{"prompt":str?,"attachments":[str]?,"ollamaUrl":str?,"subtitleModel":str?,"skipSpeechAi":bool?,"wait":bool?}"#,
             enabled: always,
             run: all_in_one_cmd,
             journal: false,
@@ -1276,6 +1606,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: r#"{"job":u64?}"#,
             enabled: always,
             run: status_cmd,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.allInOneChoice",
+            label: "Orpheus All-In-One Speech Model Choice",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"job":u64?,"choice":"download|skip","model":str?}"#,
+            enabled: always,
+            run: choice_cmd,
             journal: false,
             named: NamedKeys::NONE,
         },
@@ -1470,6 +1811,9 @@ mod tests {
             if !s.auto_reframe_jobs.is_empty() {
                 assert!(s.vod_chapters_jobs.is_empty(), "vodChapters must wait for autoReframe to finish");
             }
+            if active_whisper_prompt(&s).is_some() {
+                s.execute("ai.allInOneChoice", json!({"job": master_job_id, "choice": "skip"})).unwrap();
+            }
             poll(&mut s);
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1500,5 +1844,127 @@ mod tests {
                 dur_after.seconds()
             );
         }
+    }
+
+    #[test]
+    fn awaiting_whisper_model_pauses_and_resumes_on_model_present_or_skip() {
+        use filmcraft_project::MarkerKind;
+
+        let temp_models = tempfile::tempdir().unwrap();
+        let models_dir = temp_models.path().to_path_buf();
+
+        // --- Case A: Missing Whisper model -> pauses in AwaitingWhisperModel -> user chooses "skip" ---
+        let mut s = make_session_with_demo();
+        let out = s
+            .execute(
+                "ai.allInOne",
+                json!({
+                    "prompt": "add subtitles, split into chapters, find viral clips, and add title \"Demo\"",
+                    "wait": false
+                }),
+            )
+            .unwrap();
+        let master_id = out["job"].as_u64().unwrap();
+        s.all_in_one_jobs.iter_mut().find(|j| j.job == master_id).unwrap().models_dir_override = Some(models_dir.clone());
+
+        let deadline = web_time::Instant::now() + Duration::from_secs(10);
+        let prompt = loop {
+            assert!(web_time::Instant::now() < deadline, "timed out waiting for AwaitingWhisperModel pause");
+            poll(&mut s);
+            if let Some(wp) = active_whisper_prompt(&s) {
+                break wp;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+
+        assert_eq!(prompt.job_id, master_id);
+        assert!(!prompt.downloading);
+        assert_eq!(prompt.model_id, crate::ai_models::COMPACT_WHISPER_MODEL_ID);
+        assert_eq!(prompt.approx_mb, 142);
+        assert_eq!(prompt.requested_features, vec!["Subtitles", "VOD Chapters", "Viral Clips"]);
+        assert!(s.all_in_one_report.is_none(), "pipeline must stay paused until user chooses");
+
+        let status = s.execute("ai.allInOneStatus", json!({"job": master_id})).unwrap();
+        assert_eq!(status["whisperPrompt"]["modelId"].as_str(), Some("base"));
+        assert_eq!(status["whisperPrompt"]["approxMb"].as_u64(), Some(142));
+
+        let choice_res = s.execute("ai.allInOneChoice", json!({"job": master_id, "choice": "skip"})).unwrap();
+        assert_eq!(choice_res["choice"].as_str(), Some("skip"));
+        assert_eq!(choice_res["resumed"].as_bool(), Some(true));
+
+        let deadline = web_time::Instant::now() + Duration::from_secs(10);
+        while s.all_in_one_jobs.iter().any(|j| j.job == master_id) {
+            assert!(web_time::Instant::now() < deadline, "timed out waiting for skipped-speech pipeline to finish");
+            poll(&mut s);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert!(active_whisper_prompt(&s).is_none());
+        let rep = s.all_in_one_report.as_ref().expect("AllInOneReport must be populated after skip");
+        assert!(rep.steps_applied.iter().any(|st| st.contains("Skipped AI Subtitles")), "expected skipped subtitles in {:?}", rep.steps_applied);
+        assert!(
+            rep.steps_applied.iter().any(|st| st.contains("Stream VOD Chapterizer (visual-only)")),
+            "expected visual-only VOD chapters in {:?}",
+            rep.steps_applied
+        );
+        assert!(rep.steps_applied.iter().any(|st| st.contains("Skipped AI Viral Clip Finder")), "expected skipped viral clips in {:?}", rep.steps_applied);
+        assert!(rep.steps_applied.iter().any(|st| st.contains("Added Text Overlay: \"Demo\"")), "expected final text overlay in {:?}", rep.steps_applied);
+
+        // --- Case B: Missing Whisper model -> pauses -> resumes automatically once model appears on disk ---
+        let mut s2 = make_session_with_demo();
+        let seq_id = s2.state.active_sequence.unwrap();
+        let out2 = s2
+            .execute(
+                "ai.allInOne",
+                json!({
+                    "prompt": "split into chapters and add title \"AfterDownload\"",
+                    "wait": false
+                }),
+            )
+            .unwrap();
+        let master_id2 = out2["job"].as_u64().unwrap();
+        s2.all_in_one_jobs.iter_mut().find(|j| j.job == master_id2).unwrap().models_dir_override = Some(models_dir.clone());
+
+        let deadline = web_time::Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(web_time::Instant::now() < deadline, "timed out waiting for VOD chapter AwaitingWhisperModel pause");
+            poll(&mut s2);
+            if active_whisper_prompt(&s2).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert!(
+            s2.project.sequence(seq_id).unwrap().markers.iter().all(|m| m.kind != MarkerKind::Chapter),
+            "chapters must not be created while paused awaiting Whisper model"
+        );
+
+        // Simulate the local Whisper `base` model finishing download into `models_dir`.
+        std::fs::write(models_dir.join("ggml-base.bin"), b"ggml-base-test-weights").unwrap();
+
+        let deadline = web_time::Instant::now() + Duration::from_secs(10);
+        while s2.all_in_one_jobs.iter().any(|j| j.job == master_id2) {
+            assert!(web_time::Instant::now() < deadline, "timed out waiting for resumed pipeline to finish");
+            poll(&mut s2);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert!(active_whisper_prompt(&s2).is_none());
+        let rep2 = s2.all_in_one_report.as_ref().expect("AllInOneReport must be populated after resume");
+        assert!(
+            rep2.steps_applied.iter().any(|st| st == "Stream VOD Chapterizer"),
+            "expected normal VOD chapterizer after model appeared: {:?}",
+            rep2.steps_applied
+        );
+        assert!(
+            rep2.steps_applied.iter().any(|st| st.contains("Added Text Overlay: \"AfterDownload\"")),
+            "expected final text overlay after resume: {:?}",
+            rep2.steps_applied
+        );
+        assert!(
+            s2.project.sequence(seq_id).unwrap().markers.iter().any(|m| m.kind == MarkerKind::Chapter),
+            "resumed VOD chapterizer must create chapter markers"
+        );
     }
 }
