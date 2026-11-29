@@ -5,7 +5,7 @@ pub const GITHUB: &str = "https://github.com/YBV-Software/Orpheus";
 /// Issue tracker URL.
 pub const ISSUES: &str = "https://github.com/YBV-Software/Orpheus/issues/new";
 /// Central Revolut.me donation URL — update this constant in one place.
-pub const ORPHEUS_DONATE_URL: &str = "https://revolut.me/orpheus";
+pub const ORPHEUS_DONATE_URL: &str = "https://revolut.me/yanismkbt";
 
 /// (command id, label, url) for every Help link command.
 pub const ALL: [(&str, &str, &str); 1] = [("help.reportIssue", "Report an Issue…", ISSUES)];

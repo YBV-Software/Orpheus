@@ -269,8 +269,69 @@ fn donate_label() -> &'static str {
     if v == "header.donate" { "♥ Donate" } else { v }
 }
 
+/// Donation funding goal constants displayed inside the `Donations` popover.
+pub const DONATION_GOAL_CURRENT_EUR: u32 = 0;
+pub const DONATION_GOAL_TARGET_EUR: u32 = 150;
+const DONATION_GOAL_TITLE: &str = "Next YBV Tool: Free AI Website Generator";
+const DONATION_GOAL_SUBTITLE: &str = "Funding development of a free, AI-powered generator for production-grade websites";
+
+/// Open the top-bar `Donations` QR popover programmatically (e.g. from the post-export toast).
+pub fn open_donate_popover(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("hdr-donate-popover-open"), true);
+        d.insert_temp(egui::Id::unique("hdr-donate-toggled"), true);
+    });
+}
+
+/// Compute `max(0, source_total_duration - exported_timeline_duration)` in seconds for `seq_id`.
+pub fn time_saved_seconds(project: &filmcraft_engine::project::Project, seq_id: filmcraft_engine::project::ItemId) -> f64 {
+    let Some(seq) = project.sequence(seq_id) else {
+        return 0.0;
+    };
+    let mut unique_sources = std::collections::HashSet::new();
+    for tr in seq.video_tracks.iter().chain(seq.audio_tracks.iter()) {
+        for item in &tr.items {
+            unique_sources.insert(item.item);
+        }
+    }
+    let source_total: f64 =
+        unique_sources.into_iter().filter_map(|id| project.item(id).and_then(|it| it.as_media())).map(|mc| mc.duration().seconds().max(0.0)).sum();
+    (source_total - seq.duration().seconds().max(0.0)).max(0.0)
+}
+
+fn format_elapsed_brief(secs: f64) -> String {
+    if !secs.is_finite() || secs < 1.0 {
+        format!("{:.1}s", secs.clamp(0.1, 0.9))
+    } else if secs < 60.0 {
+        format!("{:.0}s", secs.round())
+    } else {
+        let total = secs.round() as u64;
+        format!("{}m {}s", total / 60, total % 60)
+    }
+}
+
+/// Build the post-export time-saved prompt when at least 2 minutes (120s) were cut from source media.
+pub fn post_export_support_note(project: &filmcraft_engine::project::Project, seq_id: filmcraft_engine::project::ItemId, elapsed_secs: f64) -> Option<String> {
+    let saved_secs = time_saved_seconds(project, seq_id);
+    if saved_secs < 120.0 {
+        return None;
+    }
+    let saved_mins = (saved_secs / 60.0).round().max(2.0) as u64;
+    let elapsed = format_elapsed_brief(elapsed_secs);
+    Some(format!("Exported in {elapsed} — saved ~{saved_mins}m of manual cutting. Enjoying Orpheus?"))
+}
+
+/// ISO/IEC 18004 Version 3-M (29×29) QR matrix encoding `https://revolut.me/yanismkbt`.
+const DONATE_QR_SIZE: usize = 29;
+const DONATE_QR_ROWS: [u32; DONATE_QR_SIZE] = [
+    0x1FDEFF7F, 0x10533541, 0x17550E5D, 0x174ACD5D, 0x174F445D, 0x105BBA41, 0x1FD5557F, 0x00179700, 0x1A4EB0ED, 0x11FEEBAA, 0x0D673DDB, 0x11CD1826, 0x061AD0F4,
+    0x1C69400B, 0x1D7BBBFC, 0x0999472F, 0x0B3DDE77, 0x0EA14A3A, 0x0597FAED, 0x04027D90, 0x07FF68E6, 0x1F119700, 0x0B5ED97F, 0x1310F941, 0x15F51C5D, 0x0B981D5D,
+    0x1496195D, 0x0A56B241, 0x0ADE357F,
+];
+
 fn donate_tooltip() -> &'static str {
-    tl!("Coming soon")
+    let v = crate::i18n::t("header.donateTooltip");
+    if v == "header.donateTooltip" { "Support YBV Software / Orpheus (Revolut)" } else { v }
 }
 
 fn paint_heart_icon(p: &egui::Painter, center: egui::Pos2, size: f32, col: Color32) {
@@ -287,21 +348,163 @@ fn draw_donate_pill(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: &egui::Painter
     let raw = donate_label();
     let shown = raw.trim_start_matches(['♥', ' ']);
     let tip = donate_tooltip();
-    let fg = t.text_dim;
-    let heart_col = t.text_dim;
-    let g = p.layout_no_wrap(shown.to_string(), Tokens::semibold(11.5), fg);
+    let open_id = egui::Id::unique("hdr-donate-popover-open");
+    let toggled_id = egui::Id::unique("hdr-donate-toggled");
+    let is_open = ui.ctx().data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+
+    let g = p.layout_no_wrap(shown.to_string(), Tokens::semibold(11.5), t.text);
     let pill_w = g.size().x + 30.0;
     let r = Rect::from_min_size(pos2(right_x - pill_w, cy - 12.0), vec2(pill_w, 24.0));
-    let _resp = ui.interact(r, egui::Id::unique("hdr-donate-revolut"), Sense::hover()).on_hover_text(tip);
+    let resp = ui.interact(r, egui::Id::unique("hdr-donate-revolut"), Sense::click()).on_hover_text(tip);
     app.auto.add("header.donate", r, raw);
 
-    let bg = if app.ui.dark { Color32::from_rgba_unmultiplied(0x93, 0x33, 0xEA, 22) } else { Color32::from_rgba_unmultiplied(0xE5, 0xE7, 0xEB, 120) };
-    let border = t.control_border;
+    let active = is_open || resp.hovered();
+    let fg = if active { Color32::WHITE } else { t.text };
+    let heart_col = Color32::from_rgb(0xEC, 0x48, 0x99);
+    let bg = if is_open {
+        Color32::from_rgba_unmultiplied(0xEC, 0x48, 0x99, 58)
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(0xEC, 0x48, 0x99, 38)
+    } else if app.ui.dark {
+        Color32::from_rgba_unmultiplied(0x93, 0x33, 0xEA, 28)
+    } else {
+        Color32::from_rgba_unmultiplied(0xE5, 0xE7, 0xEB, 160)
+    };
+    let border = if active { heart_col } else { t.control_border };
     p.rect_filled(r, 12.0, bg);
     p.rect_stroke(r, 12.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
     paint_heart_icon(p, pos2(r.min.x + 12.0, r.center().y), 11.0, heart_col);
-    p.galley(pos2(r.min.x + 21.0, r.center().y - g.size().y / 2.0), g, fg);
+    p.galley_with_override_text_color(pos2(r.min.x + 21.0, r.center().y - g.size().y / 2.0), g, if app.ui.dark || is_open { fg } else { t.text });
+
+    if resp.clicked() {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(open_id, !is_open);
+            d.insert_temp(toggled_id, true);
+        });
+    }
+    draw_donate_popover(app, ui.ctx(), r, t);
     r
+}
+
+fn draw_donate_popover(app: &mut FilmcraftApp, ctx: &egui::Context, pill_rect: Rect, t: &Tokens) {
+    let open_id = egui::Id::unique("hdr-donate-popover-open");
+    let toggled_id = egui::Id::unique("hdr-donate-toggled");
+    let copied_id = egui::Id::unique("hdr-donate-copied-until");
+    let is_open = ctx.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    if !is_open {
+        return;
+    }
+
+    let popup_w = 244.0;
+    let screen_w = ctx.content_rect().max.x;
+    let anchor_x = (pill_rect.max.x - popup_w).clamp(8.0, (screen_w - popup_w - 8.0).max(8.0));
+    let anchor = pos2(anchor_x, pill_rect.max.y + 6.0);
+    let now = ctx.input(|i| i.time);
+    let copied_until = ctx.data_mut(|d| d.get_temp::<f64>(copied_id).unwrap_or(0.0));
+    let show_copied = copied_until > now;
+    if show_copied {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
+    let mut open_clicked = false;
+    let mut copy_clicked = false;
+    let mut link_rect = Rect::NOTHING;
+    let mut copy_rect = Rect::NOTHING;
+
+    let area = egui::Area::new(egui::Id::unique("hdr-donate-popover")).order(egui::Order::Foreground).fixed_pos(anchor).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).corner_radius(10.0).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+            ui.set_width(popup_w - 28.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(tl!("Support YBV Software / Orpheus")).font(Tokens::semibold(12.5)).color(t.text));
+                ui.add_space(8.0);
+
+                let cell = 5.0;
+                let quiet = 12.0;
+                let side = DONATE_QR_SIZE as f32 * cell + quiet * 2.0;
+                let (qr_rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                let qr_p = ui.painter();
+                qr_p.rect_filled(qr_rect, 8.0, Color32::WHITE);
+                let origin = qr_rect.min + vec2(quiet, quiet);
+                for (row_idx, &bits) in DONATE_QR_ROWS.iter().enumerate() {
+                    let y = origin.y + row_idx as f32 * cell;
+                    for col_idx in 0..DONATE_QR_SIZE {
+                        if (bits >> col_idx) & 1 != 0 {
+                            let x = origin.x + col_idx as f32 * cell;
+                            qr_p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(cell, cell)), 0.0, Color32::BLACK);
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let link_resp = ui
+                        .add(egui::Button::new(egui::RichText::new("revolut.me/yanismkbt").font(Tokens::semibold(11.5)).color(t.accent)).frame(false))
+                        .on_hover_text(crate::links::ORPHEUS_DONATE_URL);
+                    link_rect = link_resp.rect;
+                    open_clicked = link_resp.clicked();
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let copy_label = if show_copied { tl!("Copied!") } else { tl!("Copy") };
+                        let copy_resp = ui.add(
+                            egui::Button::new(egui::RichText::new(copy_label).font(Tokens::semibold(11.0)).color(if show_copied {
+                                Color32::from_rgb(0x10, 0xB9, 0x81)
+                            } else {
+                                t.text
+                            }))
+                            .fill(t.control_surface)
+                            .stroke(Stroke::new(1.0, t.control_border))
+                            .corner_radius(6.0),
+                        );
+                        copy_rect = copy_resp.rect;
+                        copy_clicked = copy_resp.clicked();
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                draw_donate_goal_bar(ui, t);
+            });
+        });
+    });
+
+    app.auto.add("header.donate.openLink", link_rect, "revolut.me/yanismkbt");
+    app.auto.add("header.donate.copy", copy_rect, if show_copied { "Copied!" } else { "Copy" });
+
+    if open_clicked {
+        crate::links::open_donate_url(app, ctx);
+    }
+    if copy_clicked {
+        ctx.copy_text(crate::links::ORPHEUS_DONATE_URL.to_string());
+        ctx.data_mut(|d| d.insert_temp(copied_id, now + 1.8));
+        app.ui.status = tl!("Copied donation link to clipboard").into();
+    }
+
+    let toggled = ctx.data_mut(|d| d.remove_temp::<bool>(toggled_id).unwrap_or(false));
+    if crate::widgets::escape_closes(ctx) || (area.response.clicked_elsewhere() && !toggled) {
+        ctx.data_mut(|d| d.insert_temp(open_id, false));
+    }
+}
+
+fn draw_donate_goal_bar(ui: &mut egui::Ui, t: &Tokens) {
+    let frac = if DONATION_GOAL_TARGET_EUR > 0 { (DONATION_GOAL_CURRENT_EUR as f32 / DONATION_GOAL_TARGET_EUR as f32).clamp(0.0, 1.0) } else { 0.0 };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(DONATION_GOAL_TITLE).font(Tokens::semibold(10.5)).color(t.text));
+        });
+        ui.add(egui::Label::new(egui::RichText::new(DONATION_GOAL_SUBTITLE).font(Tokens::ui(9.5)).color(t.text_dim)).wrap());
+        ui.add_space(2.0);
+        let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+        ui.painter().rect_filled(bar_rect, 3.0, t.separator);
+        if frac > 0.0 {
+            let fill_w = (bar_rect.width() * frac).max(4.0).min(bar_rect.width());
+            ui.painter().rect_filled(Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())), 3.0, Color32::from_rgb(0xEC, 0x48, 0x99));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(format!("€{DONATION_GOAL_CURRENT_EUR} / €{DONATION_GOAL_TARGET_EUR}")).font(Tokens::semibold(10.0)).color(t.text_dim));
+        });
+    });
 }
 
 fn paint_experience_switcher(app: &mut FilmcraftApp, ui: &mut egui::Ui, anchor: egui::Pos2, right_aligned: bool, t: &Tokens) -> Rect {

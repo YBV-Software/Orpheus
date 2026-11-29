@@ -297,6 +297,7 @@ pub struct AiToast {
     pub summary: String,
     pub is_error: bool,
     pub shown_at: Option<f64>,
+    pub show_support: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -324,7 +325,11 @@ impl AiToolsState {
     }
 
     pub fn push_toast(&mut self, title: impl Into<String>, summary: impl Into<String>, is_error: bool) {
-        self.toast = Some(AiToast { title: title.into(), summary: summary.into(), is_error, shown_at: None });
+        self.push_toast_with_support(title, summary, is_error, false);
+    }
+
+    pub fn push_toast_with_support(&mut self, title: impl Into<String>, summary: impl Into<String>, is_error: bool, show_support: bool) {
+        self.toast = Some(AiToast { title: title.into(), summary: summary.into(), is_error, shown_at: None, show_support });
     }
 }
 

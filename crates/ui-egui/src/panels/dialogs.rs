@@ -561,9 +561,9 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ) {
         let _ = crate::updates_ui::check(app);
     }
-    ui.add_enabled_ui(false, |ui| {
-        let _ = action_row(ui, &mut app.auto, "donate", Icon::Sparkle, tl!("Support Orpheus (Revolut)"), tl!("Coming soon"), false);
-    });
+    if action_row(ui, &mut app.auto, "donate", Icon::Sparkle, tl!("Support Orpheus (Revolut)"), links::ORPHEUS_DONATE_URL, false) {
+        links::open_donate_url(app, ui.ctx());
+    }
     if action_row(ui, &mut app.auto, "licenses", Icon::Code, tl!("Third-Party Licenses"), tl!("View open-source third-party notices."), false) {
         app.dialog = Some(Dialog::ThirdPartyLicenses);
     }
@@ -615,7 +615,7 @@ fn documentation_modal(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         section(
             ui,
             "4. Licensing & Support",
-            "© 2026 YBV Studios — Orpheus. All Rights Reserved. Optional community support: https://revolut.me/orpheus",
+            "© 2026 YBV Software — Orpheus. All Rights Reserved. Optional community support: https://revolut.me/yanismkbt",
         );
     });
     ui.separator();

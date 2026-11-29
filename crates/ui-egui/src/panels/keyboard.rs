@@ -138,7 +138,7 @@ pub const COMMANDS: &[UiCommand] = &[
 ];
 
 /// Central offline documentation reference.
-pub const HELP_URL: &str = "https://revolut.me/orpheus";
+pub const HELP_URL: &str = "https://revolut.me/yanismkbt";
 
 const HEIGHT_STEP: f32 = 12.0;
 const MIN_TRACK_H: f32 = 24.0;

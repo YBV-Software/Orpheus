@@ -103,6 +103,7 @@ pub(crate) fn tick(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.updates_rt.install_progress = None;
         match res {
             Ok(_) => {
+                save_project_before_update_restart(app);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(err) => {
@@ -246,7 +247,27 @@ pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
+fn save_project_before_update_restart(app: &mut FilmcraftApp) {
+    if !app.session.is_dirty() {
+        return;
+    }
+    if app.session.path.is_some() {
+        match app.session.execute("file.save", serde_json::json!({})) {
+            Ok(_) => {
+                app.ui.status = tl!("Saved active project before updating…").into();
+                return;
+            }
+            Err(e) => log::warn!("Pre-update project save failed, falling back to recovery flush: {e}"),
+        }
+    }
+    if let Some(ref persistence) = app.session.persistence {
+        let _ = persistence.flush();
+        let _ = persistence.auto_save_now();
+    }
+}
+
 fn start_install(app: &mut FilmcraftApp, dl_url: String) {
+    save_project_before_update_restart(app);
     let (tx, rx) = mpsc::channel();
     let prog = Arc::new(UpdateDownloadProgress::default());
     app.updates_rt.install_rx = Some(rx);

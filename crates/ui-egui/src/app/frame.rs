@@ -175,6 +175,26 @@ impl FilmcraftApp {
                 self.play(1.0);
             }
         }
+        // Surface a one-shot time-saved support toast when a media export finishes with >= 2m saved.
+        let last_id_key = egui::Id::unique("last-notified-export-job");
+        let last_notified = ctx.data_mut(|d| d.get_temp::<u64>(last_id_key).unwrap_or(0));
+        if let Some((jid, elapsed_secs)) = self.session.jobs.iter().rev().find_map(|j| {
+            if j.id <= last_notified || !j.label.starts_with("Export ") || !j.progress.finished.load(Ordering::Relaxed) {
+                return None;
+            }
+            let res = j.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match res.as_ref() {
+                Some(Ok(rep)) => Some((j.id, rep.seconds)),
+                _ => None,
+            }
+        }) {
+            ctx.data_mut(|d| d.insert_temp(last_id_key, jid));
+            if let Some(sid) = self.session.state.active_sequence
+                && let Some(note) = crate::header::post_export_support_note(&self.session.project, sid, elapsed_secs)
+            {
+                self.ui.ai_tools.push_toast_with_support(tl!("Export Complete"), note, false, true);
+            }
+        }
         let job = running?;
         if job.label.starts_with("Rendering ") && !job.label.contains("audio") && self.watched_render.is_none_or(|w| w.0 != job.id) {
             let from = self.session.active_sequence().and_then(|q| q.mark_in).unwrap_or(Tick::ZERO);

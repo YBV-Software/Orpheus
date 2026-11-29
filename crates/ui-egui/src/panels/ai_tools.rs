@@ -408,6 +408,19 @@ pub fn show_toast_overlay(app: &mut FilmcraftApp, ctx: &egui::Context) {
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new(&ts.title).font(Tokens::semibold(12.0)).color(t.text));
                                 ui.label(egui::RichText::new(&ts.summary).font(Tokens::ui(11.0)).color(t.text_dim));
+                                if ts.show_support {
+                                    ui.add_space(4.0);
+                                    let sup_btn = ui.add(
+                                        egui::Button::new(egui::RichText::new(tl!("Support")).font(Tokens::semibold(11.0)).color(Color32::WHITE))
+                                            .fill(Color32::from_rgb(0xEC, 0x48, 0x99))
+                                            .corner_radius(CornerRadius::same(6)),
+                                    );
+                                    app.auto.add("ai.toast.support", sup_btn.rect, tl!("Support"));
+                                    if sup_btn.clicked() {
+                                        crate::header::open_donate_popover(ui.ctx());
+                                        dismiss = true;
+                                    }
+                                }
                             });
                             let close_btn = ui.small_button("×");
                             app.auto.add("ai.toast.dismiss", close_btn.rect, "Dismiss");

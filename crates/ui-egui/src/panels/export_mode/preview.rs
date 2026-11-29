@@ -305,20 +305,27 @@ fn trigger_nle_export(app: &mut FilmcraftApp, seq_id: filmcraft_engine::project:
     };
     let stem = filmcraft_engine::export_tools::file_safe(&raw_stem);
     let default_name = format!("{stem}.{ext}");
-    let run_export = move |app: &mut FilmcraftApp, path: String| match app.session.execute(cmd, json!({ "path": path, "sequence": seq_id.0 })) {
-        Ok(v) => {
-            let saved = v["path"].as_str().unwrap_or(&path);
-            let msg = match v["srtPath"].as_str() {
-                Some(srt) => format!("Saved {saved} + {srt}"),
-                None => format!("Saved {saved}"),
-            };
-            app.ui.status = msg.clone();
-            app.ui.ai_tools.push_toast(filter_label, msg, false);
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            app.ui.status = msg.clone();
-            app.ui.ai_tools.push_toast(filter_label, msg, true);
+    let run_export = move |app: &mut FilmcraftApp, path: String| {
+        let t0 = web_time::Instant::now();
+        match app.session.execute(cmd, json!({ "path": path, "sequence": seq_id.0 })) {
+            Ok(v) => {
+                let saved = v["path"].as_str().unwrap_or(&path);
+                let msg = match v["srtPath"].as_str() {
+                    Some(srt) => format!("Saved {saved} + {srt}"),
+                    None => format!("Saved {saved}"),
+                };
+                app.ui.status = msg.clone();
+                if let Some(note) = crate::header::post_export_support_note(&app.session.project, seq_id, t0.elapsed().as_secs_f64()) {
+                    app.ui.ai_tools.push_toast_with_support(filter_label, format!("{msg}\n{note}"), false, true);
+                } else {
+                    app.ui.ai_tools.push_toast(filter_label, msg, false);
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                app.ui.status = msg.clone();
+                app.ui.ai_tools.push_toast(filter_label, msg, true);
+            }
         }
     };
     let dlg = crate::native_dialogs::FileDialog::save_as(filter_label, &[ext], &default_name);
