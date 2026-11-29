@@ -6,7 +6,7 @@
   <title>Orpheus v1.0.13 by YBV Software — Edit Video at Hardware Speed, 100% Offline</title>
   <meta
     name="description"
-    content="Orpheus v1.0.13 by YBV Software: Free, offline Windows video editor with unlimited timeline length, Auto-Cut Silence, local Auto Subtitles, color grading, and seamless export to MP4, Premiere Pro, DaVinci Resolve, and VEGAS Pro."
+    content="Orpheus v1.0.13 by YBV Software: Free, offline Windows video editor with unlimited timeline length, Auto-Cut Silence, local Auto Subtitles, color grading, and ready-to-publish MP4 export."
   >
   <meta name="theme-color" content="#050507">
   <link rel="canonical" href="https://ybv-software.github.io/Orpheus/">
@@ -19,7 +19,7 @@
   <meta property="og:title" content="Orpheus v1.0.13 — Edit Video at Hardware Speed. 100% Offline.">
   <meta
     property="og:description"
-    content="Free offline Windows video editor with Auto-Cut Silence, local Whisper subtitles, smart 9:16 vertical framing, and zero watermarks."
+    content="Free offline Windows video editor with Auto-Cut Silence, local Whisper subtitles, smart 9:16 vertical framing, and fast MP4 export."
   >
   <meta property="og:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg">
   <meta property="og:image:alt" content="Orpheus v1.0.13 Studio Mode showing multi-track timeline, local Auto Subtitles, and Auto-Cut Silence">
@@ -31,7 +31,7 @@
   <meta name="twitter:title" content="Orpheus v1.0.13 — Edit Video at Hardware Speed. 100% Offline.">
   <meta
     name="twitter:description"
-    content="Free offline Windows video editor by YBV Software — Auto-Cut Silence, local Whisper subtitles, and seamless export to MP4, .xml, .edl, and .srt."
+    content="Free offline Windows video editor by YBV Software — Auto-Cut Silence, local Whisper subtitles, and ready-to-publish MP4 export."
   >
   <meta name="twitter:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg">
   <meta name="twitter:image:alt" content="Orpheus v1.0.13 Studio Mode desktop workspace">
@@ -60,7 +60,7 @@
       "https://ybv-software.github.io/Orpheus/assets/orpheus-import.jpg",
       "https://ybv-software.github.io/Orpheus/assets/orpheus-home.jpg"
     ],
-    "description": "Free, offline Windows video editor built by YBV Software with unlimited timeline length, automatic silence removal, local Whisper subtitles, color grading, and seamless export to MP4, Premiere Pro / DaVinci Resolve (.xml), VEGAS Pro (.edl), and .srt.",
+    "description": "Free, offline Windows video editor built by YBV Software with unlimited timeline length, automatic silence removal, local Whisper subtitles, color grading, and fast GPU-accelerated MP4 export.",
     "author": {
       "@type": "Organization",
       "name": "YBV Software",
@@ -89,11 +89,11 @@
 <body id="top">
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
-  <!-- Ambient Field (Distinct Orpheus Emerald #10b981 + Warm Amber/Gold #f59e0b Identity) -->
+  <!-- Ambient Field (Electric Cyan #06b6d4 + Deep Indigo/Violet #6366f1 Identity) -->
   <div class="ambient-field" aria-hidden="true">
-    <div class="ambient-bloom ambient-bloom--emerald"></div>
-    <div class="ambient-bloom ambient-bloom--amber"></div>
-    <div class="ambient-bloom ambient-bloom--emerald-deep"></div>
+    <div class="ambient-bloom ambient-bloom--cyan"></div>
+    <div class="ambient-bloom ambient-bloom--indigo"></div>
+    <div class="ambient-bloom ambient-bloom--deep"></div>
     <div class="perspective-grid"></div>
     <div class="ambient-grain"></div>
   </div>
@@ -121,7 +121,7 @@
       <nav class="topbar__nav" aria-label="Orpheus Navigation">
         <a href="#workspace" class="nav-item">Workspace</a>
         <a href="#features" class="nav-item">Features</a>
-        <a href="#pipeline" class="nav-item">Export</a>
+        <a href="#export" class="nav-item">Export</a>
         <a href="#faq" class="nav-item">Verify &amp; FAQ</a>
         <a
           href="https://github.com/YBV-Software/Orpheus"
@@ -163,7 +163,7 @@
           >
             <div class="donations-popover__head">
               <div>
-                <span class="mono-label mono-label--amber">DIRECT SUPPORT VIA REVOLUT</span>
+                <span class="mono-label mono-label--indigo">DIRECT SUPPORT VIA REVOLUT</span>
                 <h2 class="donations-popover__title" id="donations-title">Support Orpheus &amp; YBV</h2>
               </div>
               <button type="button" class="popover-close" id="donations-close" aria-label="Close donations popover">
@@ -243,19 +243,18 @@
     </div>
   </header>
 
-  <!-- Wide 1360px Architectural Shell (Orpheus Product Rail + Main Content) -->
+  <!-- Wide 1360px Architectural Shell (Left Peripheral Orpheus Product Rail) -->
   <div class="studio-shell">
-    <!-- Left Peripheral Orpheus Product Rail -->
     <aside class="telemetry-rail" aria-label="Orpheus Release Details">
       <div class="telemetry-rail__sticky">
         <div class="rail-card">
           <div class="rail-card__head">
-            <span class="pulse-dot pulse-dot--emerald" aria-hidden="true"></span>
+            <span class="pulse-dot pulse-dot--cyan" aria-hidden="true"></span>
             <span>ORPHEUS BUILD</span>
           </div>
           <div class="rail-kv">
             <span class="rail-kv__k">VERSION</span>
-            <span class="rail-kv__v rail-kv__v--emerald">v1.0.13</span>
+            <span class="rail-kv__v rail-kv__v--cyan">v1.0.13</span>
           </div>
           <div class="rail-kv">
             <span class="rail-kv__k">OS</span>
@@ -267,7 +266,7 @@
           </div>
           <div class="rail-kv">
             <span class="rail-kv__k">WATERMARK</span>
-            <span class="rail-kv__v rail-kv__v--amber">None (0%)</span>
+            <span class="rail-kv__v rail-kv__v--indigo">None (0%)</span>
           </div>
         </div>
 
@@ -280,7 +279,7 @@
             <span class="rail-nav__num">01</span>
             <span>FEATURES</span>
           </a>
-          <a href="#pipeline" class="rail-nav__link" data-section-link="pipeline">
+          <a href="#export" class="rail-nav__link" data-section-link="export">
             <span class="rail-nav__num">02</span>
             <span>EXPORT</span>
           </a>
@@ -320,8 +319,8 @@
             </h1>
 
             <p class="hero__subtitle">
-              Cut silent pauses automatically, generate accurate local subtitles, grade colors live, and export clean MP4s
-              or pro timelines straight on your PC—no subscriptions and no cloud uploads.
+              Cut silent pauses automatically, generate accurate local subtitles, grade colors live, and export
+              ready-to-publish MP4 videos straight on your PC—no subscriptions and no cloud uploads.
             </p>
 
             <div class="hero__cta-wrap">
@@ -374,7 +373,7 @@
               </div>
             </div>
 
-            <!-- Verify & Install Trust Drawer (Exclusive to Orpheus Product Page) -->
+            <!-- Verify & Install Trust Drawer -->
             <div class="trust-drawer" id="trust-drawer">
               <button
                 type="button"
@@ -617,13 +616,13 @@
             <span>CORE CAPABILITIES</span>
           </div>
           <h2 class="section-title" id="features-heading">
-            Everything you need to cut, caption, and grade <span class="hl-emerald">without monthly fees.</span>
+            Everything you need to cut, caption, and grade <span class="hl-cyan">without monthly fees.</span>
           </h2>
         </div>
 
         <div class="features-grid">
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--emerald">PACING</span>
+            <span class="feature-pill feature-pill--cyan">PACING</span>
             <h3 class="feature-card__title">Auto-Cut Silence</h3>
             <p class="feature-card__desc">
               Detect and remove quiet pauses in one click with adjustable sensitivity, minimum pause length, and smooth breathing room padding.
@@ -631,7 +630,7 @@
           </article>
 
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--amber">LOCAL WHISPER AI</span>
+            <span class="feature-pill feature-pill--indigo">LOCAL WHISPER AI</span>
             <h3 class="feature-card__title">Offline Auto Subtitles</h3>
             <p class="feature-card__desc">
               Generate accurate captions right on your GPU or CPU with Bold Pop-In, Reels, and Standard styles—zero cloud uploads or minute caps.
@@ -639,7 +638,7 @@
           </article>
 
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--emerald">CREATOR MODE</span>
+            <span class="feature-pill feature-pill--cyan">CREATOR MODE</span>
             <h3 class="feature-card__title">Smart 9:16 Vertical Framing</h3>
             <p class="feature-card__desc">
               Turn widescreen footage into vertical clips for Shorts, Reels, and TikTok with instant framing, hooks, and AI prompt shortcuts.
@@ -647,7 +646,7 @@
           </article>
 
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--amber">STUDIO MODE</span>
+            <span class="feature-pill feature-pill--indigo">STUDIO MODE</span>
             <h3 class="feature-card__title">Multi-Track &amp; Color Grading</h3>
             <p class="feature-card__desc">
               Edit unlimited-length multi-track timelines with live color grading, transitions, and responsive hardware-accelerated playback.
@@ -657,173 +656,88 @@
       </section>
 
       <!-- ===============================================================
-           SECTION 02: INTERACTIVE EXPORT PIPELINE DIAGRAM
+           SECTION 02: EXPORT (Finish & Publish Directly in Orpheus)
            =============================================================== -->
-      <section class="section" id="pipeline" aria-labelledby="pipeline-heading">
+      <section class="section" id="export" aria-labelledby="export-heading">
         <div class="section-head">
           <div class="section-head__eyebrow">
             <span class="hud-index">02</span>
             <span class="hud-sep">/</span>
-            <span>SEAMLESS EXPORT PIPELINE</span>
+            <span>EXPORT</span>
           </div>
-          <h2 class="section-title" id="pipeline-heading">
-            Finish in Orpheus, or <span class="hl-amber">hand off to your favorite editor.</span>
+          <h2 class="section-title" id="export-heading">
+            Export ready-to-publish videos <span class="hl-indigo">in seconds.</span>
           </h2>
+          <p class="section-subtitle">
+            Render your finished video directly inside Orpheus at full hardware speed with zero watermarks—and optionally save subtitle or timeline files whenever you need them.
+          </p>
         </div>
 
-        <article class="pipeline-card" data-spotlight>
-          <div class="pipeline-card__header">
-            <p class="pipeline-card__sub">
-              Click any destination node below to preview the exact file Orpheus generates and how quickly it opens in your editing workflow.
+        <div class="export-grid">
+          <!-- Primary Focus: Direct GPU-Accelerated MP4 Rendering -->
+          <article class="export-card export-card--primary" data-spotlight>
+            <div class="export-card__head">
+              <span class="feature-pill feature-pill--cyan">PRIMARY EXPORT</span>
+              <span class="export-ext export-ext--cyan">.mp4</span>
+            </div>
+            <h3 class="export-card__title">Fast GPU-Accelerated MP4</h3>
+            <p class="export-card__desc">
+              Finish and publish directly from Orpheus. Export crisp 16:9 widescreen videos or 9:16 vertical Shorts/Reels in H.264 or HEVC—rendered locally on your PC with zero cloud queues and zero watermarks.
             </p>
-            <span class="pipeline-hint">CLICK A FORMAT TO PREVIEW</span>
-          </div>
-
-          <div class="pipeline-diagram">
-            <!-- Left Source Node -->
-            <div class="pipe-node pipe-node--source">
-              <div class="pipe-node__head">
-                <img src="assets/orpheus-icon.svg" alt="" width="28" height="28" aria-hidden="true">
-                <div>
-                  <span class="pipe-node__kicker">YOUR PROJECT</span>
-                  <strong class="pipe-node__name">Orpheus Timeline</strong>
-                </div>
+            <div class="export-specs">
+              <div class="export-spec-box">
+                <span>CODECS</span>
+                <strong>H.264 / HEVC</strong>
               </div>
-              <ul class="pipe-node__tags">
-                <li><span class="tag-dot tag-dot--emerald"></span>Auto-Cut Silence</li>
-                <li><span class="tag-dot tag-dot--amber"></span>Auto Subtitles</li>
-                <li><span class="tag-dot tag-dot--emerald"></span>Multi-Track Edits</li>
-              </ul>
-            </div>
-
-            <!-- Wire 1 -->
-            <div class="pipe-wire" aria-hidden="true">
-              <svg viewBox="0 0 96 40" fill="none" preserveAspectRatio="none">
-                <path d="M0 20 H96" stroke="rgba(52,211,153,0.48)" stroke-width="1.5" stroke-dasharray="4 4"/>
-                <circle class="pipe-pulse" cx="48" cy="20" r="3.5" fill="#34d399"/>
-              </svg>
-            </div>
-
-            <!-- Center Engine Node -->
-            <div class="pipe-node pipe-node--engine">
-              <span class="pipe-node__kicker">LOCAL EXPORT ENGINE</span>
-              <strong class="pipe-node__name">Native Exporter</strong>
-              <p class="pipe-node__meta">Preserves every cut and subtitle cleanly—zero quality loss, zero watermarks, zero waiting.</p>
-              <div class="engine-badges">
-                <span>100% OFFLINE</span>
-                <span>NO WATERMARKS</span>
+              <div class="export-spec-box">
+                <span>ASPECT RATIOS</span>
+                <strong>16:9 &amp; 9:16</strong>
+              </div>
+              <div class="export-spec-box">
+                <span>WATERMARKS</span>
+                <strong>None (0%)</strong>
+              </div>
+              <div class="export-spec-box">
+                <span>CLOUD UPLOAD</span>
+                <strong>0 Bytes</strong>
               </div>
             </div>
+          </article>
 
-            <!-- Wire 2 (4-Way Bus) -->
-            <div class="pipe-wire pipe-wire--fan" aria-hidden="true">
-              <svg viewBox="0 0 96 220" fill="none" preserveAspectRatio="none">
-                <path d="M0 110 C42 110, 48 28, 96 28" stroke="rgba(52,211,153,0.48)" stroke-width="1.5"/>
-                <path d="M0 110 C42 110, 48 82, 96 82" stroke="rgba(245,158,11,0.45)" stroke-width="1.5"/>
-                <path d="M0 110 C42 110, 48 138, 96 138" stroke="rgba(251,191,36,0.42)" stroke-width="1.5"/>
-                <path d="M0 110 C42 110, 48 192, 96 192" stroke="rgba(16,185,129,0.52)" stroke-width="1.5"/>
-              </svg>
+          <!-- Burned-In or .srt Subtitles -->
+          <article class="export-card" data-spotlight>
+            <div class="export-card__head">
+              <span class="feature-pill feature-pill--indigo">CAPTIONS</span>
+              <span class="export-ext export-ext--indigo">.srt</span>
             </div>
+            <h3 class="export-card__title">Burned-In or .srt Subtitles</h3>
+            <p class="export-card__desc">
+              Bake bold, styled captions directly into your exported MP4 for social platforms, or save a standalone <code>.srt</code> file generated locally from your audio.
+            </p>
+            <ul class="export-list">
+              <li><span class="export-dot export-dot--cyan"></span>Bold Pop-In, Reels &amp; Standard styles</li>
+              <li><span class="export-dot export-dot--indigo"></span>Clean UTF-8 <code>.srt</code> subtitle track</li>
+              <li><span class="export-dot export-dot--cyan"></span>100% offline speech recognition</li>
+            </ul>
+          </article>
 
-            <!-- Right Interactive Target Nodes -->
-            <div class="pipe-targets" role="tablist" aria-label="Orpheus Export Formats">
-              <button
-                type="button"
-                class="target-node is-active"
-                role="tab"
-                id="target-xml"
-                aria-selected="true"
-                aria-controls="pipeline-inspector"
-                data-export="xml"
-              >
-                <span class="target-node__ext target-node__ext--emerald">.xml</span>
-                <span class="target-node__info">
-                  <strong>Premiere Pro &amp; DaVinci Resolve</strong>
-                  <span>Open your cut timeline directly in Premiere or Resolve with all cuts intact.</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                class="target-node"
-                role="tab"
-                id="target-edl"
-                aria-selected="false"
-                aria-controls="pipeline-inspector"
-                data-export="edl"
-              >
-                <span class="target-node__ext target-node__ext--amber">.edl</span>
-                <span class="target-node__info">
-                  <strong>VEGAS Pro</strong>
-                  <span>Transfer your timeline edits cleanly into VEGAS Pro in one click.</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                class="target-node"
-                role="tab"
-                id="target-srt"
-                aria-selected="false"
-                aria-controls="pipeline-inspector"
-                data-export="srt"
-              >
-                <span class="target-node__ext target-node__ext--gold">.srt</span>
-                <span class="target-node__info">
-                  <strong>Subtitles</strong>
-                  <span>Ready-to-use subtitle files generated locally from your audio.</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                class="target-node"
-                role="tab"
-                id="target-mp4"
-                aria-selected="false"
-                aria-controls="pipeline-inspector"
-                data-export="mp4"
-              >
-                <span class="target-node__ext target-node__ext--emerald">.mp4</span>
-                <span class="target-node__info">
-                  <strong>Direct Video</strong>
-                  <span>Fast, hardware-accelerated video export ready for upload.</span>
-                </span>
-              </button>
+          <!-- Secondary Convenience: Optional Timeline Export -->
+          <article class="export-card export-card--secondary" data-spotlight>
+            <div class="export-card__head">
+              <span class="feature-pill feature-pill--indigo">OPTIONAL EXTRAS</span>
+              <span class="export-ext export-ext--muted">.xml / .edl</span>
             </div>
-          </div>
-
-          <div class="pipeline-inspector" id="pipeline-inspector" role="tabpanel" aria-labelledby="target-xml">
-            <div class="inspector-code">
-              <div class="inspector-code__bar">
-                <span class="mono-label" id="inspector-filename">my_video_cuts.xml</span>
-                <span class="inspector-spec" id="inspector-spec">PREMIERE PRO &amp; DAVINCI RESOLVE</span>
-              </div>
-              <pre class="inspector-pre"><code id="inspector-snippet">&lt;xmeml version="4"&gt;
-  &lt;sequence id="orpheus-edit-01"&gt;
-    &lt;name&gt;Main_Video_AutoCut&lt;/name&gt;
-    &lt;rate&gt;&lt;timebase&gt;60&lt;/timebase&gt;&lt;/rate&gt;
-    &lt;clipitem id="clip-001"&gt;
-      &lt;start&gt;0&lt;/start&gt;&lt;end&gt;14820&lt;/end&gt; &lt;!-- silent pauses removed --&gt;
-    &lt;/clipitem&gt;
-  &lt;/sequence&gt;
-&lt;/xmeml&gt;</code></pre>
-            </div>
-
-            <div class="inspector-workflow">
-              <span class="mono-label mono-label--amber">HOW IT WORKS</span>
-              <h3 class="inspector-workflow__title" id="inspector-title">Premiere Pro &amp; DaVinci Resolve (.xml)</h3>
-              <p class="inspector-workflow__desc" id="inspector-desc">
-                Open your cut timeline directly in Premiere or Resolve with all cuts intact—no need to re-render or duplicate your original video files.
-              </p>
-              <ol class="inspector-steps" id="inspector-steps">
-                <li>Use Auto-Cut Silence and Auto Subtitles inside Orpheus.</li>
-                <li>Click <strong>Export → Premiere / Resolve (.xml)</strong> to save in under a second.</li>
-                <li>Import the <code>.xml</code> file in Premiere Pro or Resolve to continue polishing.</li>
-              </ol>
-            </div>
-          </div>
-        </article>
+            <h3 class="export-card__title">Optional Timeline Export</h3>
+            <p class="export-card__desc">
+              Prefer finishing a complex project elsewhere? Orpheus can also export standard <code>.xml</code> or <code>.edl</code> timeline files as an optional convenience for Premiere Pro, DaVinci Resolve, and VEGAS Pro.
+            </p>
+            <ul class="export-list">
+              <li><span class="export-dot export-dot--muted"></span>Premiere Pro &amp; DaVinci Resolve (<code>.xml</code>)</li>
+              <li><span class="export-dot export-dot--muted"></span>VEGAS Pro edit decision list (<code>.edl</code>)</li>
+              <li><span class="export-dot export-dot--muted"></span>Keeps your original video files untouched</li>
+            </ul>
+          </article>
+        </div>
       </section>
 
       <!-- ===============================================================
@@ -837,7 +751,7 @@
             <span>VERIFY, FAQ &amp; RELEASE NOTES</span>
           </div>
           <h2 class="section-title section-title--sm" id="faq-heading">
-            Common Questions &amp; <span class="hl-emerald">v1.0.13</span> Changelog
+            Common Questions &amp; <span class="hl-cyan">v1.0.13</span> Changelog
           </h2>
         </div>
 
@@ -873,13 +787,13 @@
 
             <details class="faq-item">
               <summary class="faq-summary">
-                <span>How do I open my Orpheus cuts in Premiere Pro, DaVinci Resolve, or VEGAS Pro?</span>
+                <span>Can I render finished MP4 videos directly in Orpheus?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </summary>
               <div class="faq-body">
                 <p>
-                  Open <strong>Export</strong> inside Orpheus and choose <code>.xml</code> (Premiere Pro &amp; DaVinci Resolve),
-                  <code>.edl</code> (VEGAS Pro), or <code>.srt</code> (Subtitles). Import that lightweight file into your editor—it links directly to your original video files with all cuts intact.
+                  Yes! Orpheus exports ready-to-publish H.264 and HEVC MP4 videos directly on your PC with burned-in captions, color grading, and zero watermarks.
+                  You can also save standalone <code>.srt</code> subtitles or optional <code>.xml</code> / <code>.edl</code> timeline files anytime.
                 </p>
               </div>
             </details>
@@ -901,7 +815,7 @@
           <aside class="changelog-card" aria-labelledby="changelog-heading">
             <div class="changelog-card__head">
               <div>
-                <span class="mono-label mono-label--amber">CURRENT RELEASE</span>
+                <span class="mono-label mono-label--indigo">CURRENT RELEASE</span>
                 <h3 class="changelog-card__title" id="changelog-heading">Orpheus v1.0.13</h3>
               </div>
               <a
@@ -916,20 +830,20 @@
 
             <ul class="changelog-list">
               <li>
-                <span class="cl-tag cl-tag--emerald">TIMELINE</span>
+                <span class="cl-tag cl-tag--cyan">TIMELINE</span>
                 <span>Fast native editing with unlimited timeline length for short clips, podcasts, tutorials, and long-form videos.</span>
               </li>
               <li>
-                <span class="cl-tag cl-tag--amber">LOCAL AI</span>
+                <span class="cl-tag cl-tag--indigo">LOCAL AI</span>
                 <span>Offline Auto Subtitles with GPU / CPU selector and Bold Pop-In, Reels, and Standard caption styles.</span>
               </li>
               <li>
-                <span class="cl-tag cl-tag--emerald">PACING</span>
+                <span class="cl-tag cl-tag--cyan">PACING</span>
                 <span>One-click Auto-Cut Silence with configurable threshold, minimum pause length, and cut padding.</span>
               </li>
               <li>
-                <span class="cl-tag cl-tag--amber">EXPORT</span>
-                <span>Watermark-free MP4 rendering plus seamless <code>.xml</code>, <code>.edl</code>, and <code>.srt</code> export.</span>
+                <span class="cl-tag cl-tag--indigo">EXPORT</span>
+                <span>Fast GPU-accelerated MP4 rendering with burned-in or <code>.srt</code> subtitles, plus optional <code>.xml</code> and <code>.edl</code> export.</span>
               </li>
             </ul>
 

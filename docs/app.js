@@ -175,7 +175,6 @@
       panel.hidden = expanded;
     });
 
-    // If user clicks rail SHA-256 shortcut, auto-open the drawer
     document.querySelectorAll('a[href="#trust-drawer"]').forEach((link) => {
       link.addEventListener("click", () => {
         toggle.setAttribute("aria-expanded", "true");
@@ -299,7 +298,7 @@
       { max: 590, silence: true, text: "[Long break detected \u2014 removed cleanly with natural breathing room]" },
       { max: 770, text: "\u201CAuto Subtitles generated locally on your computer with zero internet needed.\u201D" },
       { max: 850, silence: true, text: "[Quiet gap skipped automatically to keep pacing tight]" },
-      { max: 1001, text: "\u201CReady to export to MP4, Premiere, DaVinci Resolve, VEGAS, or .srt.\u201D" },
+      { max: 1001, text: "\u201CReady to export a crisp, watermark-free MP4 directly from Orpheus.\u201D" },
     ];
 
     const SAMPLE_TOTAL_SECONDS = 3200;
@@ -380,129 +379,7 @@
   }
 
   // =========================================================================
-  // 5. Interactive Export Pipeline Diagram
-  // =========================================================================
-  function initExportPipeline() {
-    const TARGETS = {
-      xml: {
-        filename: "my_video_cuts.xml",
-        spec: "PREMIERE PRO & DAVINCI RESOLVE",
-        title: "Premiere Pro & DaVinci Resolve (.xml)",
-        desc: "Open your cut timeline directly in Premiere or Resolve with all cuts intact—no need to re-render or duplicate your original video files.",
-        snippet: `<xmeml version="4">
-  <sequence id="orpheus-edit-01">
-    <name>Main_Video_AutoCut</name>
-    <rate><timebase>60</timebase></rate>
-    <clipitem id="clip-001">
-      <start>0</start><end>14820</end> <!-- silent pauses removed -->
-    </clipitem>
-  </sequence>
-</xmeml>`,
-        steps: [
-          "Use Auto-Cut Silence and Auto Subtitles inside Orpheus.",
-          "Click <strong>Export \u2192 Premiere / Resolve (.xml)</strong> to save in under a second.",
-          "Import the <code>.xml</code> file in Premiere Pro or Resolve to continue polishing.",
-        ],
-      },
-      edl: {
-        filename: "my_video_cuts.edl",
-        spec: "VEGAS PRO EDIT LIST",
-        title: "VEGAS Pro (.edl)",
-        desc: "Transfer your timeline edits cleanly into VEGAS Pro in one click with exact cut points linked straight to your original footage.",
-        snippet: `TITLE: ORPHEUS_TIMELINE_CUTS
-FCM: NON-DROP FRAME
-
-001  AX       V     C        00:00:00:00 00:08:14:12 00:00:00:00 00:08:14:12
-* FROM CLIP NAME: RECORDING_MAIN.MP4
-002  AX       V     C        00:09:02:04 00:21:45:20 00:08:14:12 00:20:57:28`,
-        steps: [
-          "Trim pauses and arrange your clips on the Orpheus timeline.",
-          "Click <strong>Export \u2192 VEGAS Pro (.edl)</strong> to generate a clean edit list.",
-          "Open VEGAS Pro \u2192 <strong>File \u2192 Open</strong> and keep editing seamlessly.",
-        ],
-      },
-      srt: {
-        filename: "auto_subtitles.srt",
-        spec: "UNIVERSAL SUBTITLES",
-        title: "Subtitles (.srt)",
-        desc: "Ready-to-use subtitle files generated locally from your audio—perfect for YouTube uploads, podcasts, social clips, or any video player.",
-        snippet: `1
-00:00:04,200 --> 00:00:07,850
-Welcome back — everything here runs locally on your PC.
-
-2
-00:00:07,920 --> 00:00:11,400
-Silent pauses removed and captions timed automatically.`,
-        steps: [
-          "Pick your language and caption style in the Auto Subtitles panel.",
-          "Generate accurate captions locally—no cloud upload or character limits.",
-          "Save as <code>.srt</code> for YouTube, Premiere Pro, Resolve, or social platforms.",
-        ],
-      },
-      mp4: {
-        filename: "Final_Video_1080p60.mp4",
-        spec: "DIRECT VIDEO EXPORT",
-        title: "Direct Video (.mp4)",
-        desc: "Fast, hardware-accelerated video export ready for upload—with zero watermarks, clean color grading, and optional burned-in captions.",
-        snippet: `ORPHEUS DIRECT VIDEO EXPORT
-Format:     MP4 (Hardware-Accelerated H.264 / HEVC)
-Layouts:    16:9 Widescreen  |  9:16 Vertical Clips
-Audio:      Clean Stereo AAC
-Watermarks: None  |  Uploads Required: None`,
-        steps: [
-          "Finish cuts, 9:16 vertical framing, colors, and captions in Orpheus.",
-          "Click <strong>Export</strong> and pick your preferred MP4 quality.",
-          "Render right on your PC at full hardware speed, ready to share.",
-        ],
-      },
-    };
-
-    const buttons = Array.from(document.querySelectorAll("[data-export]"));
-    const panel = document.getElementById("pipeline-inspector");
-    const filenameEl = document.getElementById("inspector-filename");
-    const specEl = document.getElementById("inspector-spec");
-    const snippetEl = document.getElementById("inspector-snippet");
-    const titleEl = document.getElementById("inspector-title");
-    const descEl = document.getElementById("inspector-desc");
-    const stepsEl = document.getElementById("inspector-steps");
-
-    if (!buttons.length || !panel) {
-      return;
-    }
-
-    function selectExport(key) {
-      const cfg = TARGETS[key];
-      if (!cfg) {
-        return;
-      }
-      buttons.forEach((btn) => {
-        const active = btn.getAttribute("data-export") === key;
-        btn.classList.toggle("is-active", active);
-        btn.setAttribute("aria-selected", String(active));
-        if (active) {
-          panel.setAttribute("aria-labelledby", btn.id);
-        }
-      });
-
-      if (filenameEl) filenameEl.textContent = cfg.filename;
-      if (specEl) specEl.textContent = cfg.spec;
-      if (snippetEl) snippetEl.textContent = cfg.snippet;
-      if (titleEl) titleEl.textContent = cfg.title;
-      if (descEl) descEl.textContent = cfg.desc;
-      if (stepsEl) {
-        stepsEl.innerHTML = cfg.steps.map((s) => `<li>${s}</li>`).join("");
-      }
-    }
-
-    buttons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        selectExport(btn.getAttribute("data-export"));
-      });
-    });
-  }
-
-  // =========================================================================
-  // 6. Spotlight Surfaces & Product Rail ScrollSpy
+  // 5. Spotlight Surfaces & Product Rail ScrollSpy
   // =========================================================================
   function initSpotlights() {
     const els = Array.from(document.querySelectorAll("[data-spotlight]"));
@@ -572,7 +449,6 @@ Watermarks: None  |  Uploads Required: None`,
   initTrustDrawer();
   initWorkspaceTabs();
   initTimelineScrubber();
-  initExportPipeline();
   initSpotlights();
   initRailScrollSpy();
 })();
