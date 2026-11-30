@@ -18,7 +18,7 @@
 ### How the 39 MB Installer & Offline AI Models Work
 - The Orpheus Windows installer is lightweight (39 MB) so it downloads quickly.
 - Built-in tools such as automatic silence removal, smart 9:16 vertical framing, multi-track timeline editing, color grading, and MP4 exports work immediately out of the box.
-- The compact local speech-to-text model (Whisper) is downloaded once on first use and stored locally on the user's PC — after that, everything runs 100% offline with no internet connection or cloud limits.
+- The compact local speech-to-text model (Whisper) is downloaded once on first use and stored locally on the user's PC — works offline after a one-time local speech-model download with no cloud limits.
 
 ### Orpheus Core Features
 - **Studio Mode (Pro Multi-Track Timeline):** Multi-track video and audio timeline, live color grading, visual effects, transitions, one-click automatic AI silence removal, and fast watermark-free MP4 export, plus direct timeline and caption export to Premiere Pro / DaVinci Resolve (`.xml`), VEGAS Pro (`.edl`), and `.srt`.
