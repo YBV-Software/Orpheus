@@ -1664,6 +1664,204 @@ code {
 .export-dot--muted { background: var(--ink-faint); }
 
 /* ==========================================================================
+   Reference Hardware Benchmark Card
+   ========================================================================== */
+
+.benchmark-card {
+  margin-top: 20px;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(13, 16, 24, 0.94), rgba(8, 10, 16, 0.98));
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.benchmark-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.benchmark-card__title {
+  margin: 8px 0 0;
+  font-family: var(--font-display);
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+}
+
+.benchmark-rig {
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: rgba(6, 182, 212, 0.1);
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #a5f3fc;
+}
+
+.benchmark-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.benchmark-metric {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.benchmark-metric__label {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.09em;
+  color: var(--ink-faint);
+}
+
+.benchmark-metric__val {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+  letter-spacing: -0.02em;
+}
+
+.benchmark-metric__sub {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--cyan-bright);
+}
+
+.benchmark-metric__note {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.benchmark-footnote {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  color: var(--ink-faint);
+}
+
+/* ==========================================================================
+   Why Orpheus — Responsive Comparison Table
+   ========================================================================== */
+
+.compare-card {
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(13, 16, 24, 0.94), rgba(9, 11, 17, 0.98));
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.compare-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.compare-table {
+  width: 100%;
+  min-width: 720px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.85rem;
+}
+
+.compare-table thead th {
+  padding: 16px 18px;
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid var(--line-mid);
+  white-space: nowrap;
+}
+
+.compare-table thead th.compare-th-feature {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.compare-table thead th.compare-th-orpheus {
+  background: rgba(6, 182, 212, 0.12);
+  border-left: 1px solid rgba(34, 211, 238, 0.28);
+  border-right: 1px solid rgba(34, 211, 238, 0.28);
+  color: #ffffff;
+}
+
+.compare-ver {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(6, 182, 212, 0.22);
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #a5f3fc;
+  vertical-align: middle;
+}
+
+.compare-table tbody th,
+.compare-table tbody td {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.compare-table tbody tr:last-child th,
+.compare-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.compare-table tbody th {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+.compare-table tbody td.compare-col-orpheus {
+  background: rgba(6, 182, 212, 0.06);
+  border-left: 1px solid rgba(34, 211, 238, 0.22);
+  border-right: 1px solid rgba(34, 211, 238, 0.22);
+  color: var(--ink);
+}
+
+.compare-table tbody td.compare-col-orpheus strong {
+  color: var(--cyan-bright);
+}
+
+.compare-table tbody tr:hover td,
+.compare-table tbody tr:hover th {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.compare-table tbody tr:hover td.compare-col-orpheus {
+  background: rgba(6, 182, 212, 0.1);
+}
+
+/* ==========================================================================
    FAQ & Changelog
    ========================================================================== */
 
@@ -1884,7 +2082,8 @@ code {
   }
 
   .trust-cols,
-  .features-grid {
+  .features-grid,
+  .benchmark-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
