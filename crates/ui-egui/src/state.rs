@@ -232,6 +232,8 @@ pub struct AiToolsState {
     pub enhance_auto_level: bool,
     pub reframe_aspect: filmcraft_engine::auto_reframe::ReframeAspect,
     pub reframe_smoothing: filmcraft_engine::auto_reframe::ReframeSmoothing,
+    #[serde(default)]
+    pub reframe_mode: filmcraft_engine::auto_reframe::ReframeMode,
     pub reframe_resize_sequence: bool,
     pub reframe_split_screen: bool,
     pub reframe_facecam_placement: filmcraft_engine::auto_reframe::FacecamPlacement,
@@ -350,6 +352,7 @@ impl Default for AiToolsState {
             enhance_auto_level: true,
             reframe_aspect: filmcraft_engine::auto_reframe::ReframeAspect::Vertical9x16,
             reframe_smoothing: filmcraft_engine::auto_reframe::ReframeSmoothing::SmoothPan,
+            reframe_mode: filmcraft_engine::auto_reframe::ReframeMode::SmartGameplayCenter,
             reframe_resize_sequence: true,
             reframe_split_screen: false,
             reframe_facecam_placement: filmcraft_engine::auto_reframe::FacecamPlacement::Bottom,

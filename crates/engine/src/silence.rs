@@ -6,12 +6,13 @@
 //! insets each cut by the requested padding margin so word starts and ends keep natural breathing
 //! room, and splits + ripple-deletes those ranges across the sequence in a single undo step.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use filmcraft_edit::transcript as tx;
 use filmcraft_export::{Progress, Report};
-use filmcraft_project::{ClipId, ItemId, Sequence, TrackItem};
+use filmcraft_project::{ClipId, ItemId, ItemKind, MediaRef, Sequence, TrackItem};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde_json::{Value, json};
@@ -39,6 +40,176 @@ pub struct PendingSilenceJob {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Exact VFR/CFR media timing metadata probed via `ffprobe` for ShadowPlay / OBS MP4 & MKV files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VfrMediaProbe {
+    pub frame_rate: FrameRate,
+    pub timebase: (u32, u32),
+    pub video_duration: Option<Tick>,
+    pub audio_duration: Option<Tick>,
+    pub format_duration: Option<Tick>,
+    pub is_vfr: bool,
+}
+
+impl VfrMediaProbe {
+    /// Return the exact synchronized A/V duration so VFR stream skew never creates trailing gaps.
+    pub fn synced_duration(self) -> Option<Tick> {
+        match (self.video_duration, self.audio_duration) {
+            (Some(v), Some(a)) if v > Tick::ZERO && a > Tick::ZERO => Some(v.min(a)),
+            (Some(v), _) if v > Tick::ZERO => Some(v),
+            (_, Some(a)) if a > Tick::ZERO => Some(a),
+            _ => self.format_duration.filter(|&d| d > Tick::ZERO),
+        }
+    }
+}
+
+fn parse_rational_str(raw: &str) -> Option<(u32, u32)> {
+    let mut parts = raw.trim().split('/');
+    let num: u32 = parts.next()?.trim().parse().ok()?;
+    let den: u32 = parts.next().unwrap_or("1").trim().parse().ok()?;
+    if num == 0 || den == 0 {
+        return None;
+    }
+    Some((num, den))
+}
+
+fn snap_standard_frame_rate(num: u32, den: u32) -> FrameRate {
+    let fps = f64::from(num) / f64::from(den.max(1));
+    let standards: [(f64, FrameRate); 9] = [
+        (23.976_023_976, FrameRate::FPS_23_976),
+        (24.0, FrameRate::FPS_24),
+        (25.0, FrameRate::FPS_25),
+        (29.970_029_97, FrameRate::FPS_29_97),
+        (30.0, FrameRate::FPS_30),
+        (50.0, FrameRate::FPS_50),
+        (59.940_059_94, FrameRate::FPS_59_94),
+        (60.0, FrameRate::FPS_60),
+        (120.0, FrameRate::new(120, 1)),
+    ];
+    for (target, fr) in standards {
+        if (fps - target).abs() <= 0.08 {
+            return fr;
+        }
+    }
+    let rounded = fps.round().clamp(1.0, 240.0) as i64;
+    if (fps - rounded as f64).abs() <= 0.02 {
+        FrameRate::new(rounded, 1)
+    } else {
+        FrameRate::new(i64::from(num), i64::from(den))
+    }
+}
+
+fn parse_duration_tick(val: Option<&Value>) -> Option<Tick> {
+    let secs = val.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())))?;
+    if !secs.is_finite() || secs <= 0.0 || secs > 48.0 * 3600.0 {
+        return None;
+    }
+    Some(Tick::from_seconds_f64(secs))
+}
+
+/// Parse `ffprobe -v error -print_format json -show_format -show_streams` output into [`VfrMediaProbe`].
+pub fn parse_ffprobe_json(raw_json: &str) -> Option<VfrMediaProbe> {
+    let root: Value = serde_json::from_str(raw_json).ok()?;
+    let format_duration = parse_duration_tick(root.get("format").and_then(|f| f.get("duration")));
+    let streams = root.get("streams").and_then(Value::as_array)?;
+
+    let mut video_rate: Option<FrameRate> = None;
+    let mut timebase: (u32, u32) = (1, 1000);
+    let mut video_duration: Option<Tick> = None;
+    let mut audio_duration: Option<Tick> = None;
+    let mut is_vfr = false;
+
+    for st in streams {
+        let codec_type = st.get("codec_type").and_then(Value::as_str).unwrap_or("");
+        match codec_type {
+            "video" if video_rate.is_none() => {
+                let r_fr = st.get("r_frame_rate").and_then(Value::as_str).and_then(parse_rational_str);
+                let avg_fr = st.get("avg_frame_rate").and_then(Value::as_str).and_then(parse_rational_str);
+                if let Some(tb) = st.get("time_base").and_then(Value::as_str).and_then(parse_rational_str) {
+                    timebase = tb;
+                }
+                let chosen = match (r_fr, avg_fr) {
+                    (Some((rn, rd)), Some((an, ad))) => {
+                        let r_fps = f64::from(rn) / f64::from(rd);
+                        let a_fps = f64::from(an) / f64::from(ad);
+                        if (r_fps - a_fps).abs() > 0.25 || r_fps > 240.0 {
+                            is_vfr = true;
+                        }
+                        if (1.0..=240.0).contains(&a_fps) && (r_fps > 240.0 || (r_fps - a_fps).abs() > 0.25) {
+                            (an, ad)
+                        } else if (1.0..=240.0).contains(&r_fps) {
+                            (rn, rd)
+                        } else {
+                            (an, ad)
+                        }
+                    }
+                    (Some(r), None) => r,
+                    (None, Some(a)) => a,
+                    (None, None) => (30, 1),
+                };
+                video_rate = Some(snap_standard_frame_rate(chosen.0, chosen.1));
+                video_duration = parse_duration_tick(st.get("duration"));
+            }
+            "audio" if audio_duration.is_none() => {
+                audio_duration = parse_duration_tick(st.get("duration"));
+            }
+            _ => {}
+        }
+    }
+
+    let frame_rate = video_rate.unwrap_or(FrameRate::FPS_30);
+    Some(VfrMediaProbe { frame_rate, timebase, video_duration, audio_duration, format_duration, is_vfr })
+}
+
+/// Probe exact frame rate, timebase, and A/V stream durations for a local media file via `ffprobe`.
+/// Cached per file path; returns `None` cleanly on `wasm32`, missing files, or when `ffprobe` is absent.
+pub fn probe_vfr_media_ffprobe(path: &str) -> Option<VfrMediaProbe> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if path.trim().is_empty() || !std::path::Path::new(path).is_file() {
+            return None;
+        }
+        static PROBE_CACHE: OnceLock<Mutex<HashMap<String, Option<VfrMediaProbe>>>> = OnceLock::new();
+        let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(hit) = lock(cache).get(path).copied() {
+            return hit;
+        }
+        let mut cmd = std::process::Command::new("ffprobe");
+        cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let probed = cmd.output().ok().filter(|o| o.status.success()).and_then(|o| {
+            let txt = String::from_utf8(o.stdout).ok()?;
+            parse_ffprobe_json(&txt)
+        });
+        let mut guard = lock(cache);
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(path.to_string(), probed);
+        probed
+    }
+}
+
+fn item_file_path(s: &Session, item_id: ItemId) -> Option<String> {
+    let ItemKind::Media(mc) = &s.project.item(item_id)?.kind else {
+        return None;
+    };
+    let MediaRef::File { path } = &mc.media else {
+        return None;
+    };
+    s.media.follow(path).ok()
 }
 
 /// Parameters for offline silence detection and pause removal.
@@ -215,25 +386,44 @@ struct ClipSilenceWork {
     gain_db: f64,
 }
 
-fn collect_silence_work(s: &Session, seq: &Sequence, p: &Value) -> Vec<ClipSilenceWork> {
+fn collect_silence_work(s: &Session, seq: &Sequence, p: &Value) -> (Vec<ClipSilenceWork>, FrameRate) {
     let targets = target_audio_clips(s, seq, p);
     let mut work = Vec::with_capacity(targets.len());
+    let mut effective_rate = seq.settings.frame_rate;
+    let mut probed_rate_set = false;
+
     for it in targets {
         if !it.enabled || it.reverse || it.frame_hold.is_some() || !it.speed.is_finite() || it.speed <= 0.0 {
             continue;
+        }
+        let mut eff_dur = it.duration;
+        if let Some(path) = item_file_path(s, it.item)
+            && let Some(probe) = probe_vfr_media_ffprobe(&path)
+        {
+            if !probed_rate_set && probe.is_vfr {
+                effective_rate = probe.frame_rate;
+                probed_rate_set = true;
+            }
+            if let Some(synced) = probe.synced_duration() {
+                let max_src = Tick(synced.0.saturating_sub(it.source_in.0)).max(Tick::ZERO);
+                let max_tl = Tick(((max_src.0 as f64) / it.speed).round() as i64);
+                if max_tl > Tick::ZERO && max_tl < eff_dur {
+                    eff_dur = max_tl;
+                }
+            }
         }
         work.push(ClipSilenceWork {
             item_id: it.item,
             audio_stream: it.audio_stream,
             start: it.start,
-            end: it.end(),
+            end: it.start + eff_dur,
             source_in: it.source_in,
-            duration: it.duration,
+            duration: eff_dur,
             speed: it.speed,
             gain_db: it.gain_db,
         });
     }
-    work
+    (work, effective_rate)
 }
 
 /// Stream-decode a clip in 10-second chunks (`SILENCE_CHUNK_SAMPLES`) at 16 kHz, carrying the RMS
@@ -379,12 +569,90 @@ fn analyze_silence_work(
 /// Detect frame-snapped sequence `TimeRange`s of silent pauses across the target audio clips.
 pub fn detect_sequence_silence(s: &Session, p: &Value, opts: SilenceOptions) -> Vec<TimeRange> {
     let Some(seq) = s.active_sequence() else { return Vec::new() };
-    let work = collect_silence_work(s, seq, p);
+    let (work, effective_rate) = collect_silence_work(s, seq, p);
     if work.is_empty() {
         return Vec::new();
     }
     let provider = s.media.provider(s.project.clone(), s.services.clone()).own_sources();
-    analyze_silence_work(&work, seq.settings.frame_rate, &provider, opts.sanitized(), None).unwrap_or_default()
+    analyze_silence_work(&work, effective_rate, &provider, opts.sanitized(), None).unwrap_or_default()
+}
+
+/// Strictly compact unlocked video and audio tracks from `00:00:00` (`cursor += segment_duration`)
+/// and synchronize paired V1/A1 segment durations so there are zero leading gaps and zero A/V drift.
+pub fn compact_and_sync_av_tracks(q: &mut Sequence) {
+    let rate = q.settings.frame_rate;
+    let fd = rate.frame_duration().max(Tick(1));
+
+    let leading_gap = q
+        .video_tracks
+        .iter()
+        .chain(q.audio_tracks.iter())
+        .filter(|tr| !tr.locked)
+        .filter_map(|tr| tr.items.first().map(|it| it.start))
+        .min()
+        .unwrap_or(Tick::ZERO)
+        .max(Tick::ZERO);
+
+    let v1_idx = q.video_tracks.iter().position(|tr| !tr.locked && !tr.items.is_empty());
+    let a1_idx = q.audio_tracks.iter().position(|tr| !tr.locked && !tr.items.is_empty());
+
+    let paired_v1_a1 = match (v1_idx, a1_idx) {
+        (Some(vi), Some(ai)) if q.video_tracks[vi].items.len() == q.audio_tracks[ai].items.len() => Some((vi, ai)),
+        _ => None,
+    };
+
+    if let Some((vi, ai)) = paired_v1_a1 {
+        let mut cursor = Tick::ZERO;
+        let len = q.video_tracks[vi].items.len();
+        for k in 0..len {
+            let v_dur = q.video_tracks[vi].items[k].duration;
+            let a_dur = q.audio_tracks[ai].items[k].duration;
+            let common_dur = rate.snap_nearest(v_dur.min(a_dur)).max(fd);
+            q.video_tracks[vi].items[k].start = cursor;
+            q.video_tracks[vi].items[k].duration = common_dur;
+            q.audio_tracks[ai].items[k].start = cursor;
+            q.audio_tracks[ai].items[k].duration = common_dur;
+            cursor += common_dur;
+        }
+        filmcraft_edit::remove_orphan_transitions(&mut q.video_tracks[vi]);
+        filmcraft_edit::remove_orphan_transitions(&mut q.audio_tracks[ai]);
+    }
+
+    for (vi, tr) in q.video_tracks.iter_mut().enumerate() {
+        if tr.locked || paired_v1_a1.is_some_and(|(pvi, _)| pvi == vi) {
+            continue;
+        }
+        let mut cursor = Tick::ZERO;
+        for it in &mut tr.items {
+            let seg_dur = rate.snap_nearest(it.duration).max(fd);
+            it.start = cursor;
+            it.duration = seg_dur;
+            cursor += seg_dur;
+        }
+        filmcraft_edit::remove_orphan_transitions(tr);
+    }
+
+    for (ai, tr) in q.audio_tracks.iter_mut().enumerate() {
+        if tr.locked || paired_v1_a1.is_some_and(|(_, pai)| pai == ai) {
+            continue;
+        }
+        let mut cursor = Tick::ZERO;
+        for it in &mut tr.items {
+            let seg_dur = rate.snap_nearest(it.duration).max(fd);
+            it.start = cursor;
+            it.duration = seg_dur;
+            cursor += seg_dur;
+        }
+        filmcraft_edit::remove_orphan_transitions(tr);
+    }
+
+    if leading_gap > Tick::ZERO {
+        for ct in q.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+            for cap in &mut ct.captions {
+                cap.start = Tick(cap.start.0.saturating_sub(leading_gap.0)).max(Tick::ZERO);
+            }
+        }
+    }
 }
 
 fn apply_silence_ranges(s: &mut Session, seq_id: ItemId, ranges: Vec<TimeRange>) -> Result<(usize, Tick)> {
@@ -396,6 +664,7 @@ fn apply_silence_ranges(s: &mut Session, seq_id: ItemId, ranges: Vec<TimeRange>)
     s.state.active_sequence = Some(seq_id);
     let res = s.edit_sequence("Remove Pauses", |q, ctx, st| {
         let total = tx::ripple_delete_ranges(q, ranges, ctx);
+        compact_and_sync_av_tracks(q);
         let surviving: Vec<ClipId> = st.selection.iter().copied().filter(|id| q.find_item(*id).is_some()).collect();
         st.selection = surviving;
         Ok(total)
@@ -451,8 +720,7 @@ fn remove_pauses_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = SilenceOptions::from_json(p);
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let rate = seq.settings.frame_rate;
-    let work = collect_silence_work(s, seq, p);
+    let (work, rate) = collect_silence_work(s, seq, p);
 
     let run_async = bool_p(p, "async").unwrap_or(false) || p.get("wait").and_then(Value::as_bool) == Some(false);
     if !run_async || cfg!(target_arch = "wasm32") {
@@ -846,5 +1114,50 @@ mod tests {
             chapters.len(),
             hist_bytes as f64 / (1024.0 * 1024.0)
         );
+    }
+
+    #[test]
+    fn parses_vfr_shadowplay_ffprobe_json_and_compacts_av_with_zero_leading_gap() {
+        let sample_json = r#"{
+            "streams": [
+                {"codec_type": "video", "r_frame_rate": "90000/1", "avg_frame_rate": "59940/1000", "time_base": "1/90000", "duration": "120.500"},
+                {"codec_type": "audio", "duration": "120.200"}
+            ],
+            "format": {"duration": "120.550"}
+        }"#;
+        let probe = parse_ffprobe_json(sample_json).expect("valid ffprobe json must parse");
+        assert!(probe.is_vfr);
+        assert_eq!(probe.frame_rate, FrameRate::FPS_59_94);
+        assert_eq!(probe.timebase, (1, 90_000));
+        let synced = probe.synced_duration().expect("synced duration");
+        assert!((synced.seconds() - 120.2).abs() < 0.01);
+
+        // Verify strict cumulative compaction eliminates a 00:00:00 leading gap and syncs skewed V1/A1 durations.
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "VfrSync", "width": 1920, "height": 1080, "fps": 60, "video": 1, "audio": 1})).unwrap();
+        let seq_id = s.state.active_sequence.unwrap();
+        let bars = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 10.0})).unwrap()["item"].as_u64().unwrap());
+        s.edit("Seed gapped V1/A1", |pr, _| {
+            let rate = pr.sequence(seq_id).unwrap().settings.frame_rate;
+            let v1 = pr.make_track_item(bars, filmcraft_project::TrackKind::Video, Tick::from_seconds_f64(1.0), TimeRange::new(Tick::ZERO, Tick::from_seconds_f64(2.5)), rate).unwrap();
+            let v2 = pr.make_track_item(bars, filmcraft_project::TrackKind::Video, Tick::from_seconds_f64(5.0), TimeRange::new(Tick::from_seconds_f64(4.0), Tick::from_seconds_f64(3.0)), rate).unwrap();
+            let a1 = pr.make_track_item(bars, filmcraft_project::TrackKind::Audio, Tick::from_seconds_f64(1.0), TimeRange::new(Tick::ZERO, Tick::from_seconds_f64(2.4)), rate).unwrap();
+            let a2 = pr.make_track_item(bars, filmcraft_project::TrackKind::Audio, Tick::from_seconds_f64(5.0), TimeRange::new(Tick::from_seconds_f64(4.0), Tick::from_seconds_f64(3.1)), rate).unwrap();
+            let q = pr.sequence_mut(seq_id).unwrap();
+            q.video_tracks[0].items.extend([v1, v2]);
+            q.audio_tracks[0].items.extend([a1, a2]);
+            compact_and_sync_av_tracks(q);
+            Ok(())
+        })
+        .unwrap();
+
+        let q = s.project.sequence(seq_id).unwrap();
+        assert_eq!(q.video_tracks[0].items[0].start, Tick::ZERO, "zero leading gap at 00:00:00");
+        assert_eq!(q.audio_tracks[0].items[0].start, Tick::ZERO);
+        assert_eq!(q.video_tracks[0].items[0].duration, q.audio_tracks[0].items[0].duration);
+        assert_eq!(q.video_tracks[0].items[1].start, q.video_tracks[0].items[0].end());
+        assert_eq!(q.audio_tracks[0].items[1].start, q.audio_tracks[0].items[0].end());
+        assert_eq!(q.video_tracks[0].items[1].duration, q.audio_tracks[0].items[1].duration);
+        q.check().unwrap();
     }
 }

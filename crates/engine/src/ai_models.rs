@@ -240,7 +240,7 @@ pub fn model_readiness_for_specs(kind: AiModelKind, gpu: Option<&GpuAdapterInfo>
         return (MachineReadinessLevel::Red, false);
     }
     match kind {
-        AiModelKind::BgMatting => {
+        AiModelKind::BgMatting | AiModelKind::ClipVision => {
             if is_discrete && vram_mb >= RECOMMENDED_GPU_MIN_VRAM_MB && system_ram_mb >= 8192 {
                 (MachineReadinessLevel::Green, true)
             } else if system_ram_mb >= 4096 {
@@ -249,7 +249,7 @@ pub fn model_readiness_for_specs(kind: AiModelKind, gpu: Option<&GpuAdapterInfo>
                 (MachineReadinessLevel::Red, false)
             }
         }
-        AiModelKind::SpeechDenoise | AiModelKind::FaceDetect => {
+        AiModelKind::SpeechDenoise | AiModelKind::FaceDetect | AiModelKind::Yolo11n | AiModelKind::ClipText | AiModelKind::Yamnet => {
             if (is_discrete && vram_mb >= 2048 && system_ram_mb >= 6144) || system_ram_mb >= 8192 {
                 (MachineReadinessLevel::Green, true)
             } else if system_ram_mb >= 4096 {
@@ -290,16 +290,32 @@ pub enum AiModelKind {
     BgMatting,
     SpeechDenoise,
     FaceDetect,
+    Yolo11n,
+    ClipVision,
+    ClipText,
+    Yamnet,
 }
 
 impl AiModelKind {
-    pub const ALL: [Self; 3] = [Self::BgMatting, Self::SpeechDenoise, Self::FaceDetect];
+    pub const ALL: [Self; 7] = [
+        Self::BgMatting,
+        Self::SpeechDenoise,
+        Self::FaceDetect,
+        Self::Yolo11n,
+        Self::ClipVision,
+        Self::ClipText,
+        Self::Yamnet,
+    ];
 
     pub fn from_str_param(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "bg_matting" | "bg" | "matting" | "u2netp" | "rmbg" => Some(Self::BgMatting),
             "speech_denoise" | "denoise" | "audio" | "rnnoise" | "deepfilternet" => Some(Self::SpeechDenoise),
             "face_detect" | "face" | "ultraface" | "blazeface" => Some(Self::FaceDetect),
+            "yolo11n" | "yolo" | "subject_detect" | "reframe" => Some(Self::Yolo11n),
+            "clip_vision" | "clip" | "mobileclip" | "vod_vision" => Some(Self::ClipVision),
+            "clip_text" | "mobileclip_text" => Some(Self::ClipText),
+            "yamnet" | "audio_events" | "viral_audio" => Some(Self::Yamnet),
             _ => None,
         }
     }
@@ -309,6 +325,10 @@ impl AiModelKind {
             Self::BgMatting => "bg_matting",
             Self::SpeechDenoise => "speech_denoise",
             Self::FaceDetect => "face_detect",
+            Self::Yolo11n => "yolo11n",
+            Self::ClipVision => "clip_vision",
+            Self::ClipText => "clip_text",
+            Self::Yamnet => "yamnet",
         }
     }
 
@@ -317,6 +337,10 @@ impl AiModelKind {
             Self::BgMatting => "Background Removal (u2netp / RMBG-1.4)",
             Self::SpeechDenoise => "Speech Denoising (RNNoise / DeepFilterNet)",
             Self::FaceDetect => "Face Detection (UltraFace RFB-320)",
+            Self::Yolo11n => "Subject Tracking (YOLO11n)",
+            Self::ClipVision => "VOD Scene Vision (CLIP ViT-B/32 Vision)",
+            Self::ClipText => "VOD Category Text (CLIP ViT-B/32 Text)",
+            Self::Yamnet => "Audio Event Detection (YAMNet)",
         }
     }
 
@@ -325,6 +349,10 @@ impl AiModelKind {
             Self::BgMatting => "u2netp.onnx",
             Self::SpeechDenoise => "rnnoise.onnx",
             Self::FaceDetect => "ultraface-rfb-320.onnx",
+            Self::Yolo11n => "yolo11n.onnx",
+            Self::ClipVision => "clip-vit-base-patch32-vision.onnx",
+            Self::ClipText => "clip-vit-base-patch32-text.onnx",
+            Self::Yamnet => "yamnet.onnx",
         }
     }
 
@@ -333,6 +361,10 @@ impl AiModelKind {
             Self::BgMatting => &["rmbg-1.4.onnx", "u2netp.onnx", "modnet.onnx", "rmbg.onnx", "u2net.onnx"],
             Self::SpeechDenoise => &["deepfilternet3.onnx", "rnnoise.onnx", "denoiser.onnx"],
             Self::FaceDetect => &["ultraface-rfb-320.onnx", "version-RFB-320.onnx", "yolov8n-face.onnx", "blazeface.onnx"],
+            Self::Yolo11n => &["yolo11n.onnx", "yolov11n.onnx", "yolov8n.onnx"],
+            Self::ClipVision => &["clip-vit-base-patch32-vision.onnx", "mobileclip-s1-vision.onnx", "clip_visual.onnx", "vision_model.onnx"],
+            Self::ClipText => &["clip-vit-base-patch32-text.onnx", "mobileclip-s1-text.onnx", "clip_text.onnx", "text_model.onnx"],
+            Self::Yamnet => &["yamnet.onnx", "yamnet_fp32.onnx", "yamnet_quant.onnx"],
         }
     }
 
@@ -346,10 +378,14 @@ impl AiModelKind {
             Self::FaceDetect => {
                 lower_name.contains("ultraface")
                     || lower_name.contains("rfb-320")
-                    || lower_name.contains("yolov8")
+                    || lower_name.contains("yolov8n-face")
                     || lower_name.contains("blazeface")
                     || lower_name.contains("face")
             }
+            Self::Yolo11n => lower_name.contains("yolo11") || lower_name.contains("yolov11") || (lower_name.contains("yolov8n") && !lower_name.contains("face")),
+            Self::ClipVision => (lower_name.contains("clip") || lower_name.contains("mobileclip")) && lower_name.contains("vision"),
+            Self::ClipText => (lower_name.contains("clip") || lower_name.contains("mobileclip")) && lower_name.contains("text"),
+            Self::Yamnet => lower_name.contains("yamnet"),
         }
     }
 
@@ -358,6 +394,10 @@ impl AiModelKind {
             Self::BgMatting => 4_600_000,
             Self::SpeechDenoise => 1_800_000,
             Self::FaceDetect => 1_250_000,
+            Self::Yolo11n => 6_200_000,
+            Self::ClipVision => 200_000_000,
+            Self::ClipText => 140_000_000,
+            Self::Yamnet => 14_800_000,
         }
     }
 
@@ -373,6 +413,23 @@ impl AiModelKind {
             Self::FaceDetect => &[
                 "https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB/raw/master/models/onnx/version-RFB-320.onnx",
                 "https://huggingface.co/spaces/onnx/Ultra-Light-Fast-Generic-Face-Detector/resolve/main/version-RFB-320.onnx",
+            ],
+            Self::Yolo11n => &[
+                "https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx",
+                "https://huggingface.co/onnx-community/yolo11n/resolve/main/onnx/model.onnx",
+            ],
+            Self::ClipVision => &[
+                "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx",
+                "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model.onnx",
+            ],
+            Self::ClipText => &[
+                "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_quantized.onnx",
+                "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model.onnx",
+            ],
+            Self::Yamnet => &[
+                "https://huggingface.co/andrelgomes/yamnet-onnx/resolve/main/yamnet.onnx",
+                "https://huggingface.co/mydubber-org/yamnet-onnx/resolve/main/yamnet.onnx",
+                "https://huggingface.co/zeropointnine/yamnet-onnx/resolve/main/yamnet.onnx",
             ],
         }
     }
@@ -446,12 +503,47 @@ pub fn start_whisper_download(s: &mut Session, model_id: &str) -> Result<Value> 
     Ok(res)
 }
 
+/// Verify a file on disk is a non-HTML binary ONNX protobuf of at least `min_bytes`.
+pub fn is_valid_onnx_binary(path: &Path, min_bytes: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < min_bytes {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read as _;
+    let mut header = [0u8; 64];
+    let Ok(n) = f.read(&mut header) else {
+        return false;
+    };
+    if n < 8 {
+        return false;
+    }
+    let head = &header[..n];
+    let lower = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    if trimmed.starts_with("<!doctype")
+        || trimmed.starts_with("<html")
+        || trimmed.starts_with("not found")
+        || trimmed.starts_with("entry not found")
+        || trimmed.starts_with("{\"error")
+        || trimmed.starts_with("invalid username")
+    {
+        return false;
+    }
+    // ONNX ModelProto begins with a protobuf field tag whose wire type (low 3 bits) is 0, 1, 2, or 5.
+    matches!(head[0] & 0x07, 0 | 1 | 2 | 5)
+}
+
 /// Locate a cached local `.onnx` file for `kind` in `<data_dir>/models/` or `<exe_dir>/models/`.
 pub fn detect_model(kind: AiModelKind, override_dir: Option<&Path>) -> Option<PathBuf> {
     for dir in model_search_dirs(override_dir) {
         for name in kind.candidate_file_names() {
             let p = dir.join(name);
-            if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() > 1024) {
+            if is_valid_onnx_binary(&p, 1024) {
                 return Some(p);
             }
         }
@@ -461,7 +553,7 @@ pub fn detect_model(kind: AiModelKind, override_dir: Option<&Path>) -> Option<Pa
                 .map(|e| e.path())
                 .filter(|p| {
                     p.file_name().and_then(|n| n.to_str()).is_some_and(|n| kind.matches_file_stem(&n.to_ascii_lowercase()))
-                        && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 1024)
+                        && is_valid_onnx_binary(p, 1024)
                 })
                 .collect();
             matched.sort();
@@ -475,6 +567,53 @@ pub fn detect_model(kind: AiModelKind, override_dir: Option<&Path>) -> Option<Pa
 
 pub fn all_models_installed() -> bool {
     AiModelKind::ALL.iter().all(|&k| detect_model(k, None).is_some())
+}
+
+/// Ensure an `.onnx` model is installed locally in `<data_dir>/models/`, downloading it on demand
+/// from verified mirrors on the current background worker thread if missing.
+///
+/// Verifies file existence and non-trivial size, reports download status to `prog` when provided,
+/// and degrades gracefully to `None` when offline, in `wasm32`, or during unit tests.
+pub fn ensure_model_downloaded(kind: AiModelKind, prog: Option<&Progress>) -> Option<PathBuf> {
+    if let Some(existing) = detect_model(kind, None) {
+        return Some(existing);
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    {
+        let _ = prog;
+        return None;
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    {
+        if std::env::var_os("ORPHEUS_OFFLINE").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+            return None;
+        }
+        if prog.is_some_and(|p| p.cancel.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let target_dir = crate::transcript::models_dir()?;
+        let _ = std::fs::create_dir_all(&target_dir);
+        let dest = target_dir.join(kind.primary_file_name());
+        if std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 4096) {
+            return Some(dest);
+        }
+        if let Some(p) = prog {
+            *lock(&p.status) = format!("Downloading {} (~{:.1} MB)…", kind.primary_file_name(), kind.approx_bytes() as f64 / 1_048_576.0);
+        }
+        let sub_prog = Progress::default();
+        for &url in kind.download_mirrors() {
+            if prog.is_some_and(|p| p.cancel.load(Ordering::Relaxed)) {
+                return None;
+            }
+            if crate::subtitles::download_url_to_path(url, &dest, kind.approx_bytes(), &sub_prog).is_ok() {
+                if std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 4096) {
+                    return Some(dest);
+                }
+                let _ = std::fs::remove_file(&dest);
+            }
+        }
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -855,8 +994,10 @@ pub enum RgbNormMode {
     ZeroCenterHalf,
     /// `(rgb / 255.0 - 0.5) / 0.5` (`[-1.0, 1.0]`, `modnet.onnx`, `ultraface`).
     MinusOneToOne,
-    /// `rgb / 255.0` (`[0.0, 1.0]`, `yolov8`).
+    /// `rgb / 255.0` (`[0.0, 1.0]`, `yolov8` / `yolo11n`).
     UnitZeroToOne,
+    /// OpenAI CLIP mean/std (`clip-vit-base-patch32` / `mobileclip-s1`).
+    Clip,
 }
 
 /// Bilinearly resize an RGBA8 frame (`src_w × src_h`) into a normalized planar RGB NCHW tensor
@@ -907,6 +1048,11 @@ pub fn preprocess_rgba_to_nchw_mode(rgba: &[u8], src_w: usize, src_h: usize, dst
                     RgbNormMode::ZeroCenterHalf => (val / 255.0) - 0.5,
                     RgbNormMode::MinusOneToOne => (val / 127.5) - 1.0,
                     RgbNormMode::UnitZeroToOne => val / 255.0,
+                    RgbNormMode::Clip => {
+                        const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
+                        const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
+                        (val / 255.0 - MEAN[c]) / STD[c]
+                    }
                 };
                 nchw[c * plane_len + dst_idx] = norm;
             }
@@ -1346,6 +1492,837 @@ pub fn infer_face_bbox_onnx(model_path: &Path, rgba: &[u8], width: usize, height
 }
 
 // ---------------------------------------------------------------------------------------------
+// YOLO11n Primary Subject Detection (`ort` DirectML / CPU)
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_ort_session_with_provider(model_path: &Path, provider: ResolvedExecutionProvider) -> Option<(ort::session::Session, ResolvedExecutionProvider)> {
+    let meta = std::fs::metadata(model_path).ok()?;
+    if !meta.is_file() || meta.len() < 64 {
+        return None;
+    }
+    let env = ort_environment()?;
+    if provider == ResolvedExecutionProvider::DirectML
+        && let Ok(builder) = ort::session::Session::builder(env)
+    {
+        let mut dml_builder = builder
+            .with_memory_pattern(false)
+            .unwrap_or_else(|e| e.recover())
+            .with_parallel_execution(false)
+            .unwrap_or_else(|e| e.recover())
+            .with_execution_providers([ort::ep::DirectML::default().build(), ort::ep::CPU::default().build()])
+            .unwrap_or_else(|e| e.recover());
+        if let Ok(sess) = dml_builder.commit_from_file(model_path) {
+            return Some((sess, ResolvedExecutionProvider::DirectML));
+        }
+        log::warn!("DirectML failed to compile {}, falling back to CPUExecutionProvider", model_path.display());
+    }
+    let builder = ort::session::Session::builder(env).ok()?;
+    let mut cpu_builder = builder.with_execution_providers([ort::ep::CPU::default().build()]).unwrap_or_else(|e| e.recover());
+    let sess = cpu_builder.commit_from_file(model_path).ok()?;
+    Some((sess, ResolvedExecutionProvider::Cpu))
+}
+
+/// Decode a YOLO11n / YOLOv8n COCO detection tensor (`[1, 84, N]` or `[1, N, 84]`) into the
+/// primary subject bounding box, prioritizing class `0` (`person`) weighted by confidence & area.
+pub fn decode_yolo11n_primary_subject(data: &[f32], dim1: usize, dim2: usize, in_w: usize, in_h: usize) -> Option<OnnxFaceBox> {
+    let (transposed, channels, n_anchors) = if (5..=128).contains(&dim1) && (dim2 > dim1 || dim2 < 5) {
+        (false, dim1, dim2)
+    } else if (5..=128).contains(&dim2) && (dim1 > dim2 || dim1 < 5) {
+        (true, dim2, dim1)
+    } else {
+        return None;
+    };
+    if n_anchors == 0 || data.len() < channels.checked_mul(n_anchors)? {
+        return None;
+    }
+    let at = |c: usize, a: usize| -> f32 {
+        if transposed { data[a * channels + c] } else { data[c * n_anchors + a] }
+    };
+    let n_classes = channels.saturating_sub(4);
+    let mut best_person: Option<(f64, OnnxFaceBox)> = None;
+    let mut best_any: Option<(f64, OnnxFaceBox)> = None;
+
+    for a in 0..n_anchors {
+        let person_conf = f64::from(at(4, a));
+        let mut best_cls = 0usize;
+        let mut best_conf = person_conf;
+        for c in 1..n_classes {
+            let v = f64::from(at(4 + c, a));
+            if v > best_conf {
+                best_conf = v;
+                best_cls = c;
+            }
+        }
+        let conf = if person_conf >= 0.30 { person_conf } else { best_conf };
+        if !conf.is_finite() || conf < 0.30 || conf > 1.05 {
+            continue;
+        }
+        let cx = f64::from(at(0, a)) / in_w.max(1) as f64;
+        let cy = f64::from(at(1, a)) / in_h.max(1) as f64;
+        let bw = f64::from(at(2, a)) / in_w.max(1) as f64;
+        let bh = f64::from(at(3, a)) / in_h.max(1) as f64;
+        let x0 = (cx - bw * 0.5).clamp(0.0, 1.0);
+        let y0 = (cy - bh * 0.5).clamp(0.0, 1.0);
+        let x1 = (cx + bw * 0.5).clamp(0.0, 1.0);
+        let y1 = (cy + bh * 0.5).clamp(0.0, 1.0);
+        if x1 <= x0 + 0.015 || y1 <= y0 + 0.015 {
+            continue;
+        }
+        let area = ((x1 - x0) * (y1 - y0)).sqrt();
+        let rank_score = conf * (0.65 + 0.35 * area);
+        let box_val = OnnxFaceBox { x0, y0, x1, y1, cx: cx.clamp(0.05, 0.95), cy: cy.clamp(0.05, 0.95), conf: conf.min(1.0) };
+        if person_conf >= 0.30 || best_cls == 0 {
+            if best_person.is_none_or(|(s, _)| rank_score > s) {
+                best_person = Some((rank_score, box_val));
+            }
+        } else if best_any.is_none_or(|(s, _)| rank_score > s) {
+            best_any = Some((rank_score, box_val));
+        }
+    }
+
+    best_person.or(best_any).map(|(_, b)| b)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct CachedOrtGenericSession {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    provider: ResolvedExecutionProvider,
+    session: ort::session::Session,
+    input_h: usize,
+    input_w: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn infer_yolo11n_subject_ort(model_path: &Path, rgba: &[u8], width: usize, height: usize) -> Option<OnnxFaceBox> {
+    static ORT_YOLO_SESSION: OnceLock<Mutex<Option<CachedOrtGenericSession>>> = OnceLock::new();
+    let slot = ORT_YOLO_SESSION.get_or_init(|| Mutex::new(None));
+    let provider = resolve_execution_provider(active_execution_mode(), detect_primary_gpu().as_ref());
+    let modified = std::fs::metadata(model_path).ok().and_then(|m| m.modified().ok());
+
+    let mut guard = lock(slot);
+    let needs_reload = guard.as_ref().is_none_or(|c| c.path != model_path || c.modified != modified || c.provider != provider);
+    if needs_reload {
+        let (session, active_ep) = build_ort_session_with_provider(model_path, provider)?;
+        let (input_h, input_w) = if let Some(inp) = session.inputs().first()
+            && let ort::value::ValueType::Tensor { shape, .. } = inp.dtype()
+            && shape.len() >= 4
+        {
+            let h = usize::try_from(shape[2]).ok().filter(|&d| (64..=1280).contains(&d)).unwrap_or(640);
+            let w = usize::try_from(shape[3]).ok().filter(|&d| (64..=1280).contains(&d)).unwrap_or(640);
+            (h, w)
+        } else {
+            (640, 640)
+        };
+        *guard = Some(CachedOrtGenericSession { path: model_path.to_path_buf(), modified, provider: active_ep, session, input_h, input_w });
+    }
+    let cached = guard.as_mut()?;
+    let (th, tw) = (cached.input_h, cached.input_w);
+    let nchw = preprocess_rgba_to_nchw_mode(rgba, width, height, tw, th, RgbNormMode::UnitZeroToOne)?;
+    let input_tensor = ort::value::Tensor::<f32>::from_array(([1usize, 3, th, tw], nchw.into_boxed_slice())).ok()?;
+    let outputs = cached.session.run(ort::inputs![input_tensor]).ok()?;
+    if outputs.len() == 0 {
+        return None;
+    }
+    let (s, d) = outputs[0].try_extract_tensor::<f32>().ok()?;
+    if s.len() == 3 {
+        let d1 = usize::try_from(s[1]).ok()?;
+        let d2 = usize::try_from(s[2]).ok()?;
+        return decode_yolo11n_primary_subject(d, d1, d2, tw, th);
+    }
+    None
+}
+
+/// Run YOLO11n ONNX subject/character/person detection via `ort`, returning normalized [`OnnxFaceBox`].
+pub fn infer_yolo11n_subject_onnx(model_path: &Path, rgba: &[u8], width: usize, height: usize) -> Option<OnnxFaceBox> {
+    let needed = width.checked_mul(height).and_then(|p| p.checked_mul(4))?;
+    if width < 8 || height < 8 || rgba.len() < needed {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        infer_yolo11n_subject_ort(model_path, rgba, width, height)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = model_path;
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zero-Shot CLIP Vision & Text Embeddings (`ort` DirectML / CPU)
+// ---------------------------------------------------------------------------------------------
+
+/// L2-normalize an embedding vector in place.
+pub fn l2_normalize(v: &mut [f32]) {
+    let norm_sq: f32 = v.iter().filter(|x| x.is_finite()).map(|x| x * x).sum();
+    if norm_sq > 1e-12 {
+        let inv = norm_sq.sqrt().recip();
+        for x in v.iter_mut() {
+            *x = if x.is_finite() { *x * inv } else { 0.0 };
+        }
+    }
+}
+
+/// Cosine similarity between two equal-length embedding vectors (`-1.0..=1.0`).
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        if x.is_finite() && y.is_finite() {
+            let (xf, yf) = (f64::from(x), f64::from(y));
+            dot += xf * yf;
+            na += xf * xf;
+            nb += yf * yf;
+        }
+    }
+    let denom = (na * nb).sqrt();
+    if denom > 1e-12 { (dot / denom).clamp(-1.0, 1.0) as f32 } else { 0.0 }
+}
+
+/// File name of the HuggingFace CLIP BPE tokenizer stored alongside `clip_text.onnx`.
+pub const CLIP_TOKENIZER_FILE_NAME: &str = "clip_tokenizer.json";
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+const CLIP_TOKENIZER_APPROX_BYTES: u64 = 2_224_119;
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+const CLIP_TOKENIZER_MIRRORS: &[&str] = &[
+    "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/tokenizer.json",
+    "https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/tokenizer.json",
+];
+
+/// Pure-Rust OpenAI / HuggingFace CLIP byte-level BPE tokenizer (`<|startoftext|>=49406`, `<|endoftext|>=49407`).
+#[derive(Clone, Debug)]
+pub struct ClipBpeTokenizer {
+    encoder: HashMap<String, i64>,
+    bpe_ranks: HashMap<(String, String), usize>,
+    byte_encoder: [char; 256],
+    sot_id: i64,
+    eot_id: i64,
+}
+
+fn clip_bytes_to_unicode() -> [char; 256] {
+    let mut table = ['\0'; 256];
+    let mut used = [false; 256];
+    for b in (b'!'..=b'~').chain(0xA1u8..=0xACu8).chain(0xAEu8..=0xFFu8) {
+        table[usize::from(b)] = char::from(b);
+        used[usize::from(b)] = true;
+    }
+    let mut next_cp = 256u32;
+    for b in 0..256usize {
+        if !used[b] {
+            table[b] = char::from_u32(next_cp).unwrap_or('\u{FFFD}');
+            next_cp += 1;
+        }
+    }
+    table
+}
+
+fn clip_pretokenize(text: &str) -> Vec<String> {
+    let lowered: String = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let chars: Vec<char> = lowered.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == '\'' && i + 1 < chars.len() {
+            let rem: String = chars[i..chars.len().min(i + 3)].iter().collect();
+            let contr = if rem.starts_with("'re") || rem.starts_with("'ve") || rem.starts_with("'ll") {
+                Some(3usize)
+            } else if rem.starts_with("'s") || rem.starts_with("'t") || rem.starts_with("'m") || rem.starts_with("'d") {
+                Some(2usize)
+            } else {
+                None
+            };
+            if let Some(len) = contr {
+                out.push(chars[i..i + len].iter().collect());
+                i += len;
+                continue;
+            }
+        }
+        if ch.is_alphabetic() {
+            let start = i;
+            while i < chars.len() && chars[i].is_alphabetic() {
+                i += 1;
+            }
+            out.push(chars[start..i].iter().collect());
+        } else if ch.is_ascii_digit() {
+            out.push(ch.to_string());
+            i += 1;
+        } else {
+            let start = i;
+            while i < chars.len() && !chars[i].is_whitespace() && !chars[i].is_alphabetic() && !chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            out.push(chars[start..i].iter().collect());
+        }
+    }
+    out
+}
+
+impl ClipBpeTokenizer {
+    /// Parse a HuggingFace `tokenizer.json` (BPE model with `vocab` + `merges`) into a CLIP tokenizer.
+    pub fn from_tokenizer_json_str(raw: &str) -> Option<Self> {
+        let root: Value = serde_json::from_str(raw).ok()?;
+        let model = root.get("model")?;
+        let vocab_obj = model.get("vocab")?.as_object()?;
+        let merges_arr = model.get("merges")?.as_array()?;
+        if vocab_obj.is_empty() {
+            return None;
+        }
+        let mut encoder = HashMap::with_capacity(vocab_obj.len());
+        for (tok, id_val) in vocab_obj {
+            if let Some(id) = id_val.as_i64() {
+                encoder.insert(tok.clone(), id);
+            }
+        }
+        let mut bpe_ranks = HashMap::with_capacity(merges_arr.len());
+        for (rank, entry) in merges_arr.iter().enumerate() {
+            if let Some(s) = entry.as_str() {
+                let mut parts = s.splitn(2, ' ');
+                if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+                    bpe_ranks.insert((a.to_string(), b.to_string()), rank);
+                }
+            } else if let Some(pair) = entry.as_array()
+                && pair.len() == 2
+                && let (Some(a), Some(b)) = (pair[0].as_str(), pair[1].as_str())
+            {
+                bpe_ranks.insert((a.to_string(), b.to_string()), rank);
+            }
+        }
+        let sot_id = encoder.get("<|startoftext|>").copied().unwrap_or(49406);
+        let eot_id = encoder.get("<|endoftext|>").copied().unwrap_or(49407);
+        Some(Self { encoder, bpe_ranks, byte_encoder: clip_bytes_to_unicode(), sot_id, eot_id })
+    }
+
+    /// Load a CLIP BPE tokenizer from a local `tokenizer.json` file.
+    pub fn from_file(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() < 64 || meta.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        let raw = std::fs::read_to_string(path).ok()?;
+        Self::from_tokenizer_json_str(&raw)
+    }
+
+    fn bpe_word(&self, token: &str) -> Vec<String> {
+        let mapped: Vec<char> = token.as_bytes().iter().map(|&b| self.byte_encoder[usize::from(b)]).collect();
+        if mapped.is_empty() {
+            return Vec::new();
+        }
+        let mut word: Vec<String> = mapped.iter().map(char::to_string).collect();
+        if let Some(last) = word.last_mut() {
+            last.push_str("</w>");
+        }
+        if word.len() <= 1 {
+            return word;
+        }
+        loop {
+            let mut best_rank = usize::MAX;
+            let mut best_pair: Option<(String, String)> = None;
+            for pair in word.windows(2) {
+                let key = (pair[0].clone(), pair[1].clone());
+                if let Some(&rank) = self.bpe_ranks.get(&key)
+                    && rank < best_rank
+                {
+                    best_rank = rank;
+                    best_pair = Some(key);
+                }
+            }
+            let Some((first, second)) = best_pair else {
+                break;
+            };
+            let mut merged = Vec::with_capacity(word.len());
+            let mut i = 0usize;
+            while i < word.len() {
+                if i + 1 < word.len() && word[i] == first && word[i + 1] == second {
+                    let mut combined = String::with_capacity(first.len() + second.len());
+                    combined.push_str(&first);
+                    combined.push_str(&second);
+                    merged.push(combined);
+                    i += 2;
+                } else {
+                    merged.push(word[i].clone());
+                    i += 1;
+                }
+            }
+            word = merged;
+            if word.len() <= 1 {
+                break;
+            }
+        }
+        word
+    }
+
+    /// Encode a text prompt into exact fixed-length 77-token CLIP `(input_ids, attention_mask)`.
+    pub fn encode(&self, prompt: &str) -> ([i64; 77], [i64; 77]) {
+        let mut ids = [0_i64; 77];
+        let mut mask = [0_i64; 77];
+        ids[0] = self.sot_id;
+        mask[0] = 1;
+        let mut pos = 1usize;
+        for token in clip_pretokenize(prompt) {
+            if pos >= 76 {
+                break;
+            }
+            for piece in self.bpe_word(&token) {
+                if pos >= 76 {
+                    break;
+                }
+                if let Some(&id) = self.encoder.get(&piece) {
+                    ids[pos] = id;
+                    mask[pos] = 1;
+                    pos += 1;
+                }
+            }
+        }
+        ids[pos.min(76)] = self.eot_id;
+        mask[pos.min(76)] = 1;
+        (ids, mask)
+    }
+}
+
+/// Locate a cached `clip_tokenizer.json` next to `text_model_path` or in the standard models directories.
+pub fn detect_clip_tokenizer(text_model_path: Option<&Path>) -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(parent) = text_model_path.and_then(Path::parent) {
+        dirs.push(parent.to_path_buf());
+    }
+    dirs.extend(model_search_dirs(None));
+    for dir in dirs {
+        for name in [CLIP_TOKENIZER_FILE_NAME, "tokenizer.json"] {
+            let p = dir.join(name);
+            if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() > 100_000) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Ensure `clip_tokenizer.json` exists alongside `clip_text.onnx`, downloading it (~2.2 MB) if missing.
+pub fn ensure_clip_tokenizer_downloaded(text_model_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(existing) = detect_clip_tokenizer(text_model_path) {
+        return Some(existing);
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    {
+        None
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    {
+        if std::env::var_os("ORPHEUS_OFFLINE").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+            return None;
+        }
+        let target_dir = text_model_path.and_then(Path::parent).map(Path::to_path_buf).or_else(crate::transcript::models_dir)?;
+        let _ = std::fs::create_dir_all(&target_dir);
+        let dest = target_dir.join(CLIP_TOKENIZER_FILE_NAME);
+        let sub_prog = Progress::default();
+        for &url in CLIP_TOKENIZER_MIRRORS {
+            if crate::subtitles::download_url_to_path(url, &dest, CLIP_TOKENIZER_APPROX_BYTES, &sub_prog).is_ok() {
+                if ClipBpeTokenizer::from_file(&dest).is_some() {
+                    return Some(dest);
+                }
+                let _ = std::fs::remove_file(&dest);
+            }
+        }
+        None
+    }
+}
+
+fn cached_clip_tokenizer(text_model_path: Option<&Path>) -> Option<Arc<ClipBpeTokenizer>> {
+    static TOK_CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<ClipBpeTokenizer>)>>> = OnceLock::new();
+    let slot = TOK_CACHE.get_or_init(|| Mutex::new(None));
+    let tok_path = ensure_clip_tokenizer_downloaded(text_model_path)?;
+    let mut guard = lock(slot);
+    if let Some((ref cached_path, ref tok)) = *guard
+        && *cached_path == tok_path
+    {
+        return Some(tok.clone());
+    }
+    let parsed = Arc::new(ClipBpeTokenizer::from_file(&tok_path)?);
+    *guard = Some((tok_path, parsed.clone()));
+    Some(parsed)
+}
+
+/// Tokenize a prompt into a 77-token CLIP sequence using the installed `clip_tokenizer.json` BPE
+/// vocabulary when available (`<|startoftext|>=49406`, `<|endoftext|>=49407`).
+pub fn clip_tokenize(prompt: &str) -> ([i64; 77], [i64; 77]) {
+    if let Some(tok) = cached_clip_tokenizer(None) {
+        return tok.encode(prompt);
+    }
+    // Minimal deterministic fallback used only when no tokenizer.json exists (e.g. offline unit tests).
+    const SOT: i64 = 49406;
+    const EOT: i64 = 49407;
+    let mut ids = [0_i64; 77];
+    let mut mask = [0_i64; 77];
+    ids[0] = SOT;
+    mask[0] = 1;
+    let mut pos = 1usize;
+    for token in clip_pretokenize(prompt) {
+        if pos >= 76 {
+            break;
+        }
+        let mut h = 2166136261_u32;
+        for b in token.as_bytes() {
+            h ^= u32::from(*b);
+            h = h.wrapping_mul(16777619);
+        }
+        ids[pos] = 256 + i64::from(h % 49_000);
+        mask[pos] = 1;
+        pos += 1;
+    }
+    ids[pos.min(76)] = EOT;
+    mask[pos.min(76)] = 1;
+    (ids, mask)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn extract_clip_embedding_from_outputs(outputs: &ort::session::SessionOutputs<'_>, preferred_name: &str) -> Option<Vec<f32>> {
+    if outputs.len() == 0 {
+        return None;
+    }
+    if let Some(val) = outputs.get(preferred_name)
+        && let Ok((_, data)) = val.try_extract_tensor::<f32>()
+        && data.len() >= 512
+    {
+        let mut emb = data[..data.len().min(1024)].to_vec();
+        l2_normalize(&mut emb);
+        return Some(emb);
+    }
+    for i in 0..outputs.len() {
+        if let Ok((shape, data)) = outputs[i].try_extract_tensor::<f32>()
+            && shape.len() == 2
+            && data.len() >= 512
+        {
+            let mut emb = data[..data.len().min(1024)].to_vec();
+            l2_normalize(&mut emb);
+            return Some(emb);
+        }
+    }
+    let (_, data) = outputs[0].try_extract_tensor::<f32>().ok()?;
+    if data.len() < 512 {
+        return None;
+    }
+    let mut emb = data[..data.len().min(1024)].to_vec();
+    l2_normalize(&mut emb);
+    Some(emb)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_clip_vision_once(cached: &mut CachedOrtGenericSession, rgba: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
+    let expected = width.checked_mul(height)?.checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return None;
+    }
+    let (th, tw) = (cached.input_h, cached.input_w);
+    let nchw = preprocess_rgba_to_nchw_mode(rgba, width, height, tw, th, RgbNormMode::Clip)?;
+    let input_name = cached.session.inputs().first().map(|i| i.name().to_string()).unwrap_or_else(|| "pixel_values".to_string());
+    let input_tensor = ort::value::Tensor::<f32>::from_array(([1usize, 3, th, tw], nchw.into_boxed_slice())).ok()?;
+    let inputs = vec![(input_name, ort::session::SessionInputValue::from(input_tensor))];
+    let outputs = cached.session.run(inputs).ok()?;
+    extract_clip_embedding_from_outputs(&outputs, "image_embeds")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn infer_clip_image_embedding_ort(model_path: &Path, rgba: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
+    static ORT_CLIP_VIS: OnceLock<Mutex<Option<CachedOrtGenericSession>>> = OnceLock::new();
+    let slot = ORT_CLIP_VIS.get_or_init(|| Mutex::new(None));
+    let modified = std::fs::metadata(model_path).ok().and_then(|m| m.modified().ok());
+
+    let mut guard = lock(slot);
+    let needs_reload = guard.as_ref().is_none_or(|c| c.path != model_path || c.modified != modified);
+    if needs_reload {
+        // Force CPUExecutionProvider ONLY for CLIP Vision to prevent uncatchable native
+        // access violations inside directml.dll on AMD RDNA2 GPUs during ViT layer-norm/attention ops.
+        let (session, _) = build_ort_session_with_provider(model_path, ResolvedExecutionProvider::Cpu)?;
+        let (input_h, input_w) = if let Some(inp) = session.inputs().first()
+            && let ort::value::ValueType::Tensor { shape, .. } = inp.dtype()
+            && shape.len() >= 4
+        {
+            let h = usize::try_from(shape[2]).ok().filter(|&d| (64..=512).contains(&d)).unwrap_or(224);
+            let w = usize::try_from(shape[3]).ok().filter(|&d| (64..=512).contains(&d)).unwrap_or(224);
+            (h, w)
+        } else {
+            (224, 224)
+        };
+        *guard = Some(CachedOrtGenericSession {
+            path: model_path.to_path_buf(),
+            modified,
+            provider: ResolvedExecutionProvider::Cpu,
+            session,
+            input_h,
+            input_w,
+        });
+    }
+    let cached = guard.as_mut()?;
+    run_clip_vision_once(cached, rgba, width, height)
+}
+
+/// Compute an L2-normalized CLIP vision embedding for an RGBA8 frame using `ort`.
+pub fn infer_clip_image_embedding_onnx(model_path: &Path, rgba: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
+    let needed = width.checked_mul(height).and_then(|p| p.checked_mul(4))?;
+    if width < 8 || height < 8 || rgba.len() < needed {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| infer_clip_image_embedding_ort(model_path, rgba, width, height))).ok().flatten()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = model_path;
+        None
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_clip_text_batch_once(cached: &mut CachedOrtGenericSession, prompts: &[&str]) -> Option<Vec<Vec<f32>>> {
+    let input_specs: Vec<(String, ort::value::TensorElementType, usize)> = cached
+        .session
+        .inputs()
+        .iter()
+        .map(|inp| {
+            let (ty, seq_len) = match inp.dtype() {
+                ort::value::ValueType::Tensor { ty, shape, .. } => {
+                    let sl = shape.last().copied().and_then(|d| usize::try_from(d).ok()).filter(|&d| (8..=256).contains(&d)).unwrap_or(77);
+                    (*ty, sl)
+                }
+                _ => (ort::value::TensorElementType::Int64, 77),
+            };
+            (inp.name().to_string(), ty, seq_len)
+        })
+        .collect();
+
+    if input_specs.is_empty() {
+        return None;
+    }
+    let Some(tokenizer) = cached_clip_tokenizer(Some(&cached.path)) else {
+        log::warn!("CLIP BPE tokenizer ({CLIP_TOKENIZER_FILE_NAME}) is missing; refusing to run CLIP text encoder with raw token hashes");
+        return None;
+    };
+    let mut out = Vec::with_capacity(prompts.len());
+    for &prompt in prompts {
+        let (ids_77, mask_77) = tokenizer.encode(prompt);
+        let mut inputs: Vec<(String, ort::session::SessionInputValue<'_>)> = Vec::with_capacity(input_specs.len());
+        for (name, ty, seq_len) in &input_specs {
+            let lower = name.to_ascii_lowercase();
+            let mut vals = vec![0_i64; *seq_len];
+            let src = if lower.contains("mask") {
+                &mask_77[..]
+            } else if lower.contains("position") {
+                for (i, v) in vals.iter_mut().enumerate() {
+                    *v = i as i64;
+                }
+                &[][..]
+            } else {
+                &ids_77[..]
+            };
+            if !src.is_empty() {
+                let copy_n = src.len().min(*seq_len);
+                vals[..copy_n].copy_from_slice(&src[..copy_n]);
+            }
+            let val: ort::session::SessionInputValue<'_> = match ty {
+                ort::value::TensorElementType::Int32 => {
+                    let v32: Vec<i32> = vals.into_iter().map(|v| v as i32).collect();
+                    ort::value::Tensor::<i32>::from_array(([1usize, *seq_len], v32.into_boxed_slice())).ok()?.into()
+                }
+                ort::value::TensorElementType::Float32 => {
+                    let vf: Vec<f32> = vals.into_iter().map(|v| v as f32).collect();
+                    ort::value::Tensor::<f32>::from_array(([1usize, *seq_len], vf.into_boxed_slice())).ok()?.into()
+                }
+                _ => ort::value::Tensor::<i64>::from_array(([1usize, *seq_len], vals.into_boxed_slice())).ok()?.into(),
+            };
+            inputs.push((name.clone(), val));
+        }
+        let outputs = cached.session.run(inputs).ok()?;
+        let emb = extract_clip_embedding_from_outputs(&outputs, "text_embeds")?;
+        out.push(emb);
+    }
+    Some(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn infer_clip_text_embeddings_ort(model_path: &Path, prompts: &[&str]) -> Option<Vec<Vec<f32>>> {
+    static ORT_CLIP_TXT: OnceLock<Mutex<Option<CachedOrtGenericSession>>> = OnceLock::new();
+    let slot = ORT_CLIP_TXT.get_or_init(|| Mutex::new(None));
+    let modified = std::fs::metadata(model_path).ok().and_then(|m| m.modified().ok());
+
+    let mut guard = lock(slot);
+    let needs_reload = guard.as_ref().is_none_or(|c| c.path != model_path || c.modified != modified);
+    if needs_reload {
+        // Force CPUExecutionProvider ONLY for CLIP Text to prevent uncatchable native
+        // access violations inside directml.dll on AMD RDNA2 GPUs.
+        let (session, _) = build_ort_session_with_provider(model_path, ResolvedExecutionProvider::Cpu)?;
+        *guard = Some(CachedOrtGenericSession {
+            path: model_path.to_path_buf(),
+            modified,
+            provider: ResolvedExecutionProvider::Cpu,
+            session,
+            input_h: 77,
+            input_w: 1,
+        });
+    }
+    let cached = guard.as_mut()?;
+    run_clip_text_batch_once(cached, prompts)
+}
+
+/// Compute L2-normalized CLIP text embeddings for a slice of category prompts using `ort`.
+pub fn infer_clip_text_embeddings_onnx(model_path: &Path, prompts: &[&str]) -> Option<Vec<Vec<f32>>> {
+    if prompts.is_empty() {
+        return Some(Vec::new());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| infer_clip_text_embeddings_ort(model_path, prompts))).ok().flatten()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = model_path;
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// YAMNet Audio Event Detection (`ort` DirectML / CPU)
+// ---------------------------------------------------------------------------------------------
+
+/// High-engagement AudioSet event probabilities extracted from a 1-second YAMNet window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct YamnetWindowScores {
+    pub laughter: f32,
+    pub screaming: f32,
+    pub cheering: f32,
+    pub applause: f32,
+    pub explosion: f32,
+    pub gunshot: f32,
+    pub gasp: f32,
+    pub peak_event_score: f32,
+    pub top_label: &'static str,
+}
+
+/// Extract high-engagement AudioSet event probabilities from a 521-class YAMNet logits/score row.
+pub fn extract_yamnet_scores(class_probs: &[f32]) -> YamnetWindowScores {
+    let max_idx = |indices: &[usize]| -> f32 {
+        indices
+            .iter()
+            .filter_map(|&i| class_probs.get(i).copied())
+            .filter(|v| v.is_finite())
+            .fold(0.0_f32, f32::max)
+            .clamp(0.0, 1.0)
+    };
+    // Official AudioSet / YAMNet 521-class ontology indices:
+    let laughter = max_idx(&[13, 14, 15, 16, 17, 18]);
+    let screaming = max_idx(&[7, 8, 9, 11]);
+    let cheering = max_idx(&[66]);
+    let applause = max_idx(&[67]);
+    let explosion = max_idx(&[426, 430, 431]);
+    let gunshot = max_idx(&[427, 428, 429]);
+    let gasp = max_idx(&[23, 24]);
+
+    let candidates = [
+        (laughter, "Laughter"),
+        (screaming, "Screaming"),
+        (cheering, "Cheering"),
+        (applause, "Applause"),
+        (explosion, "Explosion"),
+        (gunshot, "Gunshot"),
+        (gasp, "Gasp"),
+    ];
+    let (peak_event_score, top_label) = candidates
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or((0.0, ""));
+
+    YamnetWindowScores { laughter, screaming, cheering, applause, explosion, gunshot, gasp, peak_event_score, top_label }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn infer_yamnet_window_ort(model_path: &Path, mono_16k: &[f32]) -> Option<YamnetWindowScores> {
+    static ORT_YAMNET: OnceLock<Mutex<Option<CachedOrtGenericSession>>> = OnceLock::new();
+    let slot = ORT_YAMNET.get_or_init(|| Mutex::new(None));
+    let provider = resolve_execution_provider(active_execution_mode(), detect_primary_gpu().as_ref());
+    let modified = std::fs::metadata(model_path).ok().and_then(|m| m.modified().ok());
+
+    let mut guard = lock(slot);
+    let needs_reload = guard.as_ref().is_none_or(|c| c.path != model_path || c.modified != modified || c.provider != provider);
+    if needs_reload {
+        let (session, active_ep) = build_ort_session_with_provider(model_path, provider)?;
+        let (in_rank, in_len) = if let Some(inp) = session.inputs().first()
+            && let ort::value::ValueType::Tensor { shape, .. } = inp.dtype()
+        {
+            let rank = shape.len();
+            let last = shape.last().copied().and_then(|d| usize::try_from(d).ok()).filter(|&d| d > 0).unwrap_or(15_600);
+            (rank, last)
+        } else {
+            (1, 15_600)
+        };
+        *guard = Some(CachedOrtGenericSession { path: model_path.to_path_buf(), modified, provider: active_ep, session, input_h: in_rank, input_w: in_len });
+    }
+    let cached = guard.as_mut()?;
+    let target_len = cached.input_w.clamp(1_024, 32_000);
+    let mut wav = vec![0.0_f32; target_len];
+    let copy_n = mono_16k.len().min(target_len);
+    for (dst, &src) in wav[..copy_n].iter_mut().zip(mono_16k[..copy_n].iter()) {
+        *dst = if src.is_finite() { src.clamp(-1.0, 1.0) } else { 0.0 };
+    }
+    let outputs = if cached.input_h == 2 {
+        let tensor = ort::value::Tensor::<f32>::from_array(([1usize, target_len], wav.into_boxed_slice())).ok()?;
+        cached.session.run(ort::inputs![tensor]).ok()?
+    } else {
+        let tensor = ort::value::Tensor::<f32>::from_array(([target_len], wav.into_boxed_slice())).ok()?;
+        cached.session.run(ort::inputs![tensor]).ok()?
+    };
+    if outputs.len() == 0 {
+        return None;
+    }
+    let (shape, data) = outputs[0].try_extract_tensor::<f32>().ok()?;
+    let n_classes = shape.last().copied().and_then(|d| usize::try_from(d).ok()).unwrap_or(521);
+    if n_classes < 70 || data.len() < n_classes {
+        return None;
+    }
+    // Average across frames if YAMNet emitted `[T, 521]`
+    let n_frames = (data.len() / n_classes).max(1);
+    let mut mean_probs = vec![0.0_f32; n_classes];
+    for f in 0..n_frames {
+        let row = &data[f * n_classes..(f + 1) * n_classes];
+        for (dst, &v) in mean_probs.iter_mut().zip(row.iter()) {
+            if v.is_finite() {
+                *dst += v;
+            }
+        }
+    }
+    let inv = (n_frames as f32).recip();
+    for v in &mut mean_probs {
+        *v *= inv;
+    }
+    Some(extract_yamnet_scores(&mean_probs))
+}
+
+/// Classify a 1-second 16 kHz mono audio window with YAMNet ONNX (`ort`), returning [`YamnetWindowScores`].
+pub fn infer_yamnet_window_onnx(model_path: &Path, mono_16k: &[f32]) -> Option<YamnetWindowScores> {
+    if mono_16k.is_empty() {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        infer_yamnet_window_ort(model_path, mono_16k)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = model_path;
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Commands: `ai.modelStatus`, `ai.setExecutionMode`, `ai.downloadModel`, `ai.downloadAllAiModels`
 // ---------------------------------------------------------------------------------------------
 
@@ -1423,27 +2400,31 @@ fn spawn_models_download_job(s: &mut Session, targets: Vec<AiModelKind>, label: 
                 }
                 let dest = target_dir.join(kind.primary_file_name());
                 if std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 1024) {
+                    if *kind == AiModelKind::ClipText {
+                        let _ = ensure_clip_tokenizer_downloaded(Some(&dest));
+                    }
                     total_downloaded += std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                    prog.done.store(total_downloaded.min(approx_total), Ordering::Relaxed);
                     continue;
                 }
                 *lock(&prog.status) = format!("Downloading {} ({}/{})…", kind.primary_file_name(), idx + 1, targets.len());
-                let sub_prog = Progress::default();
                 let mut last_err = String::from("Download failed");
                 let mut ok = false;
                 for &url in kind.download_mirrors() {
                     if prog.cancel.load(Ordering::Relaxed) {
                         return Err("Cancelled".into());
                     }
-                    match crate::subtitles::download_url_to_path(url, &dest, kind.approx_bytes(), &sub_prog) {
+                    match crate::subtitles::download_url_to_path_with_offset(url, &dest, kind.approx_bytes(), &prog, total_downloaded, approx_total) {
                         Ok(()) => {
-                            let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-                            if bytes > 1024 {
+                            let min_valid = kind.approx_bytes().clamp(4096, 1_000_000);
+                            if is_valid_onnx_binary(&dest, min_valid) {
+                                let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                                 total_downloaded += bytes;
                                 ok = true;
                                 break;
                             }
                             let _ = std::fs::remove_file(&dest);
-                            last_err = format!("{} was truncated", kind.primary_file_name());
+                            last_err = format!("{} was invalid or truncated (expected binary ONNX > 1 MB)", kind.primary_file_name());
                         }
                         Err(e) => {
                             last_err = e;
@@ -1452,6 +2433,10 @@ fn spawn_models_download_job(s: &mut Session, targets: Vec<AiModelKind>, label: 
                 }
                 if !ok {
                     return Err(last_err);
+                }
+                if *kind == AiModelKind::ClipText {
+                    *lock(&prog.status) = format!("Downloading {CLIP_TOKENIZER_FILE_NAME}…");
+                    let _ = ensure_clip_tokenizer_downloaded(Some(&dest));
                 }
                 prog.done.store(total_downloaded.min(approx_total), Ordering::Relaxed);
             }
@@ -1473,14 +2458,54 @@ fn spawn_models_download_job(s: &mut Session, targets: Vec<AiModelKind>, label: 
     Ok(json!({ "job": job_id }))
 }
 
-fn download_model_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let raw = str_p(p, "model").ok_or_else(|| bad("ai.downloadModel", "missing model parameter"))?;
-    let kind = AiModelKind::from_str_param(raw).ok_or_else(|| bad("ai.downloadModel", format!("unknown AI model `{raw}`")))?;
-    if let Some(existing) = detect_model(kind, None) {
-        s.toast(format!("{} is already installed", kind.primary_file_name()));
-        return Ok(json!({ "installed": true, "path": existing.to_string_lossy() }));
+fn resolve_model_targets(p: &Value, cmd: &str) -> Result<Vec<AiModelKind>> {
+    if let Some(arr) = p.get("models").and_then(Value::as_array) {
+        let mut out = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let raw = entry.as_str().ok_or_else(|| bad(cmd, "invalid entry in `models` array"))?;
+            let k = AiModelKind::from_str_param(raw).ok_or_else(|| bad(cmd, format!("unknown AI model `{raw}`")))?;
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        if out.is_empty() {
+            return Err(bad(cmd, "empty `models` array"));
+        }
+        return Ok(out);
     }
-    spawn_models_download_job(s, vec![kind], "Download AI Model")
+    let raw = str_p(p, "model").ok_or_else(|| bad(cmd, "missing model parameter"))?;
+    if raw.trim().eq_ignore_ascii_case("clip") || raw.trim().eq_ignore_ascii_case("clip_vision_text") {
+        return Ok(vec![AiModelKind::ClipVision, AiModelKind::ClipText]);
+    }
+    let kind = AiModelKind::from_str_param(raw).ok_or_else(|| bad(cmd, format!("unknown AI model `{raw}`")))?;
+    Ok(vec![kind])
+}
+
+fn download_model_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let targets = resolve_model_targets(p, "ai.downloadModel")?;
+    let missing: Vec<AiModelKind> = targets.iter().copied().filter(|&k| detect_model(k, None).is_none()).collect();
+    if missing.is_empty() {
+        let first_path = targets.first().and_then(|&k| detect_model(k, None)).map(|p| p.to_string_lossy().into_owned());
+        s.toast("Selected AI model(s) are already installed");
+        return Ok(json!({ "installed": true, "path": first_path }));
+    }
+    spawn_models_download_job(s, missing, "Download AI Model")
+}
+
+fn delete_model_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let targets = resolve_model_targets(p, "ai.deleteModel")?;
+    let mut removed = 0usize;
+    for kind in targets {
+        if let Some(path) = detect_model(kind, None)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        s.toast(format!("Removed {removed} AI model file(s)"));
+    }
+    Ok(json!({ "deleted": removed > 0, "removed": removed }))
 }
 
 fn download_all_models_cmd(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -1521,9 +2546,20 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Download AI ONNX Model",
             menu: &[],
             shortcut: None,
-            params: r#"{"model":"bg_matting|speech_denoise|face_detect"}"#,
+            params: r#"{"model":"bg_matting|speech_denoise|face_detect|yolo11n|clip|clip_vision|clip_text|yamnet"?,"models":[str]?}"#,
             enabled: always,
             run: download_model_cmd,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.deleteModel",
+            label: "Delete AI ONNX Model",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"model":"bg_matting|speech_denoise|face_detect|yolo11n|clip|clip_vision|clip_text|yamnet"?,"models":[str]?}"#,
+            enabled: always,
+            run: delete_model_cmd,
             journal: false,
             named: NamedKeys::NONE,
         },
@@ -1696,5 +2732,100 @@ mod tests {
         assert_eq!((large_rtx_lvl, large_rtx_rec), (MachineReadinessLevel::Green, true));
         let (base_igpu_lvl, base_igpu_rec) = whisper_tier_readiness_for_specs("base", Some(&igpu), 8_192);
         assert_eq!((base_igpu_lvl, base_igpu_rec), (MachineReadinessLevel::Green, true));
+    }
+
+    #[test]
+    fn decodes_yolo11n_clip_and_yamnet_outputs_cleanly() {
+        // 1. YOLO11n [1, 84, 2] prioritizing class 0 (person) at cx=480/640=0.75.
+        let mut yolo = vec![0.0_f32; 84 * 2];
+        yolo[0] = 480.0; // cx
+        yolo[2] = 320.0; // cy
+        yolo[4] = 160.0; // bw
+        yolo[6] = 300.0; // bh
+        yolo[4 * 2] = 0.88; // person conf
+        let subj = decode_yolo11n_primary_subject(&yolo, 84, 2, 640, 640).expect("yolo person box");
+        assert!((subj.cx - 0.75).abs() < 0.01);
+        assert!(subj.conf > 0.85);
+
+        // 2. CLIP cosine similarity + deterministic tokenization.
+        let mut a = vec![1.0_f32, 2.0, 3.0];
+        let mut b = vec![2.0_f32, 4.0, 6.0];
+        l2_normalize(&mut a);
+        l2_normalize(&mut b);
+        assert!((cosine_similarity(&a, &b) - 1.0).abs() < 1e-5);
+        let (ids, mask) = clip_tokenize("Grand Theft Auto V gameplay HUD");
+        assert_eq!(ids[0], 49406);
+        assert_eq!(mask[0], 1);
+
+        // 3. YAMNet AudioSet event class extraction.
+        let mut ym = vec![0.01_f32; 521];
+        ym[13] = 0.82; // Laughter
+        ym[426] = 0.45; // Explosion
+        let sc = extract_yamnet_scores(&ym);
+        assert!((sc.laughter - 0.82).abs() < 1e-5);
+        assert!((sc.explosion - 0.45).abs() < 1e-5);
+        assert_eq!(sc.top_label, "Laughter");
+
+        // 4. Rejects HTML / 404 error responses and malformed CLIP files without panicking.
+        let dir = std::env::temp_dir().join(format!("orpheus_onnx_val_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_file = dir.join("fake_404.onnx");
+        std::fs::write(&html_file, "<!DOCTYPE html><html>404 Not Found</html>".repeat(100)).unwrap();
+        assert!(!is_valid_onnx_binary(&html_file, 1024));
+        assert!(infer_clip_image_embedding_onnx(&html_file, &vec![128u8; 32 * 32 * 4], 32, 32).is_none());
+        assert!(infer_clip_text_embeddings_onnx(&html_file, &["GTA V gameplay"]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_nchw_rgb_normalization_and_bpe_tokenizer_produce_distinct_tokens() {
+        // 1. Verify exact planar NCHW [1, 3, 224, 224] RGB layout & OpenAI CLIP mean/std normalization.
+        let (w, h) = (224usize, 224usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = 255; // R
+            px[1] = 128; // G
+            px[2] = 0; // B
+            px[3] = 255; // A
+        }
+        let nchw = preprocess_rgba_to_nchw_mode(&rgba, w, h, w, h, RgbNormMode::Clip).expect("clip nchw");
+        let plane = w * h;
+        assert_eq!(nchw.len(), 3 * plane);
+        let exp_r = (1.0_f32 - 0.481_454_66) / 0.268_629_54;
+        let exp_g = (128.0_f32 / 255.0 - 0.457_827_5) / 0.261_302_6;
+        let exp_b = (0.0_f32 - 0.408_210_73) / 0.275_777_1;
+        assert!((nchw[0] - exp_r).abs() < 1e-4, "R plane mismatch: {} vs {exp_r}", nchw[0]);
+        assert!((nchw[plane] - exp_g).abs() < 1e-4, "G plane mismatch: {} vs {exp_g}", nchw[plane]);
+        assert!((nchw[2 * plane] - exp_b).abs() < 1e-4, "B plane mismatch: {} vs {exp_b}", nchw[2 * plane]);
+        // Confirm planar (not interleaved NHWC): second element is still R plane, not G.
+        assert!((nchw[1] - exp_r).abs() < 1e-4);
+
+        // 2. Verify ClipBpeTokenizer merges subwords with </w>, adds 49406 SOT / 49407 EOT, and produces distinct IDs.
+        let mini_tok_json = r#"{
+            "model": {
+                "type": "BPE",
+                "vocab": {
+                    "g": 10, "t": 11, "a</w>": 12, "gt": 100, "gta</w>": 15338,
+                    "c": 13, "s": 14, "s</w>": 15, "cs</w>": 20001, "2</w>": 273,
+                    "<|startoftext|>": 49406, "<|endoftext|>": 49407
+                },
+                "merges": ["g t", "gt a</w>", "c s</w>"]
+            }
+        }"#;
+        let bpe = ClipBpeTokenizer::from_tokenizer_json_str(mini_tok_json).expect("parse mini clip bpe");
+        let (ids_gta, mask_gta) = bpe.encode("GTA");
+        assert_eq!(ids_gta[0], 49406);
+        assert_eq!(ids_gta[1], 15338);
+        assert_eq!(ids_gta[2], 49407);
+        assert_eq!(ids_gta[3], 0);
+        assert_eq!(&mask_gta[..4], &[1, 1, 1, 0]);
+
+        let (ids_cs2, mask_cs2) = bpe.encode("CS 2");
+        assert_eq!(ids_cs2[0], 49406);
+        assert_eq!(ids_cs2[1], 20001);
+        assert_eq!(ids_cs2[2], 273);
+        assert_eq!(ids_cs2[3], 49407);
+        assert_eq!(&mask_cs2[..5], &[1, 1, 1, 1, 0]);
+        assert_ne!(ids_gta, ids_cs2);
     }
 }

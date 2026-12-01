@@ -140,6 +140,32 @@ fn main() -> eframe::Result {
     // Panics anywhere go to <data dir>/Logs/crash-<day>.log with a backtrace; the UI pass and
     // frame workers catch them and keep running (see filmcraft_ui_egui::crash).
     filmcraft_ui_egui::crash::install(log_dir);
+    // Also mirror every panic (message, file:line, thread, full backtrace) into <data dir>/crash.log
+    // (i.e. %AppData%\Orpheus\crash.log on Windows) for rapid crash triage.
+    if let Some(crash_file) = data_root.as_ref().map(|d| d.join("crash.log")) {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write as _;
+            let msg = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("panic");
+            let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_else(|| "unknown".into());
+            let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+            let bt = std::backtrace::Backtrace::force_capture();
+            if let Some(parent) = crash_file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&crash_file) {
+                let ts = chrono::Utc::now().to_rfc3339();
+                let _ = writeln!(f, "=== Orpheus {} panic at {ts} ===\nthread: {thread}\nlocation: {loc}\nmessage: {msg}\nbacktrace:\n{bt}\n", env!("CARGO_PKG_VERSION"));
+                let _ = f.flush();
+            }
+            prev(info);
+        }));
+    }
     // OS hardware video decoders (VideoToolbox on macOS) in front of our own; Settings ▸ Playback ▸
     // Hardware decoding switches them off. Unsupported streams and failures use our decoders.
     register_hardware_decoders();

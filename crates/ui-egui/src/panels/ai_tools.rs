@@ -11,7 +11,7 @@ use std::sync::{Arc, PoisonError};
 
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_engine::audio_enhance::NoiseReductionStrength;
-use filmcraft_engine::auto_reframe::{FacecamRegion, ReframeAspect, ReframeSmoothing};
+use filmcraft_engine::auto_reframe::{FacecamPlacement, FacecamRegion, ReframeAspect, ReframeMode, ReframeSmoothing};
 use filmcraft_engine::bg_removal::{BgEdgeSoftness, BgRemovalMode};
 use filmcraft_engine::silence::{SilenceOptions, detect_sequence_silence};
 use filmcraft_engine::smart_triggers::TriggerDensity;
@@ -674,6 +674,105 @@ fn badge_style(weight: AiFeatureWeight, status: &SubtitleStatus, dark: bool) -> 
     }
 }
 
+struct OnnxGateSpec<'a> {
+    id_prefix: &'a str,
+    model_name: &'a str,
+    size_label: &'a str,
+    download_arg: &'a str,
+    kinds: &'a [filmcraft_engine::ai_models::AiModelKind],
+}
+
+fn draw_onnx_model_gate_card(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    status: &SubtitleStatus,
+    spec: &OnnxGateSpec<'_>,
+) -> bool {
+    use filmcraft_engine::ai_models::{
+        MachineReadinessLevel, ResolvedExecutionProvider, active_execution_mode, assess_machine_specs, detect_model, detect_system_ram_mb,
+        model_readiness_for_specs,
+    };
+    use filmcraft_engine::subtitles::host_cpu_cores;
+
+    let installed = spec.kinds.iter().all(|&k| detect_model(k, None).is_some());
+    let primary_kind = spec.kinds[0];
+    let ram_mb = detect_system_ram_mb();
+    let cores = host_cpu_cores();
+    let specs = assess_machine_specs(active_execution_mode(), status.gpu.as_ref(), ram_mb, cores);
+    let (lvl, _) = model_readiness_for_specs(primary_kind, status.gpu.as_ref(), ram_mb);
+
+    let (hw_text, hw_col) = match lvl {
+        MachineReadinessLevel::Green => {
+            let dev = match (&specs.gpu_name, specs.resolved_provider) {
+                (Some(g), ResolvedExecutionProvider::DirectML) => format!("{g} · {:.0} GB VRAM", specs.dedicated_vram_mb as f64 / 1024.0),
+                _ => format!("{} CPU threads", specs.cpu_cores),
+            };
+            (format!("Hardware: Optimal ({dev})"), READY_GREEN)
+        }
+        MachineReadinessLevel::Yellow => ("Hardware: Compatible (CPU Fallback)".to_string(), WARN_AMBER),
+        MachineReadinessLevel::Red => (format!("Hardware: Low RAM ({:.1} GB)", specs.system_ram_mb as f64 / 1024.0), SLOW_RED),
+    };
+
+    let bg = if app.ui.dark { Color32::from_rgb(0x16, 0x18, 0x22) } else { t.control_surface };
+    let border = if installed { READY_GREEN.linear_multiply(0.55) } else { t.control_border };
+
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(40.0));
+            ui.spacing_mut().item_spacing.y = 3.0;
+
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Model: {} · Size: {}", spec.model_name, spec.size_label))
+                        .font(Tokens::semibold(10.5))
+                        .color(t.text),
+                )
+                .wrap(),
+            );
+            if installed {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(egui::RichText::new(tl!("Ready")).font(Tokens::semibold(10.5)).color(READY_GREEN));
+                    let manage_btn = ui.small_button(tl!("Manage in Settings"));
+                    app.auto.add(&format!("{}.manageSettings", spec.id_prefix), manage_btn.rect, tl!("Manage in Settings"));
+                    if manage_btn.clicked() {
+                        let _ = crate::panels::settings::open(app, "aiModels");
+                    }
+                });
+            }
+
+            ui.label(egui::RichText::new(hw_text).font(Tokens::ui(10.0)).color(hw_col));
+
+            if !installed {
+                if let Some(prog) = active_job_progress(app, app.ui.ai_tools.ai_models_download_job) {
+                    let shown = nonblocking_progress_status(&prog, tl!("Downloading AI models…"));
+                    draw_job_bar(ui, &mut app.auto, t, prog.fraction(), &shown, &prog, &format!("{}.cancelModel", spec.id_prefix));
+                } else {
+                    let btn_label = format!("Download Model ({})", spec.size_label);
+                    let dl_btn = ui.add_sized(
+                        vec2(ui.available_width(), 24.0),
+                        egui::Button::new(egui::RichText::new(&btn_label).font(Tokens::semibold(11.0)).color(Color32::WHITE)).fill(ROYAL_BLUE).corner_radius(CornerRadius::same(5)),
+                    );
+                    app.auto.add(&format!("{}.downloadModel", spec.id_prefix), dl_btn.rect, &btn_label);
+                    if dl_btn.clicked() {
+                        let ctx = ui.ctx().clone();
+                        let _ = crate::menus::invoke(app, &ctx, "ai.downloadModel", json!({ "model": spec.download_arg }));
+                    }
+                }
+                if let Some(ref err) = app.ui.ai_tools.ai_models_download_error {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("Download failed: {err}")).font(Tokens::ui(10.0)).color(t.danger)).wrap());
+                }
+            }
+        });
+
+    installed
+}
+
 fn draw_hardware_badge_row(
     ui: &mut egui::Ui,
     auto: &mut crate::automation::Registry,
@@ -949,6 +1048,20 @@ fn draw_viral_clips_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens, 
             &mut app.ui.ai_tools.viral_duration,
         );
 
+        let yamnet_ready = draw_onnx_model_gate_card(
+            app,
+            ui,
+            t,
+            status,
+            &OnnxGateSpec {
+                id_prefix: "ai.viralClips",
+                model_name: "YAMNet Audio Events",
+                size_label: "~14 MB",
+                download_arg: "yamnet",
+                kinds: &[filmcraft_engine::ai_models::AiModelKind::Yamnet],
+            },
+        );
+
         ui.add_space(1.0);
         if let Some(prog) = active_job_progress(app, app.ui.ai_tools.viral_clips_job) {
             let shown = nonblocking_progress_status(&prog, tl!("Scoring viral highlights…"));
@@ -957,8 +1070,10 @@ fn draw_viral_clips_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens, 
         }
 
         let model_installed = status.models.iter().find(|m| m.id == app.ui.ai_tools.subtitle_model).is_some_and(|m| m.installed);
-        let ready = has_seq && (has_subtitles || (status.cli_found && model_installed));
-        let tip = if !has_seq {
+        let ready = yamnet_ready && has_seq && (has_subtitles || (status.cli_found && model_installed));
+        let tip = if !yamnet_ready {
+            Some(tl!("Download required model first"))
+        } else if !has_seq {
             Some(tl!("Open a sequence first"))
         } else if !has_subtitles && !status.cli_found {
             Some(tl!("Install the Orpheus AI engine first"))
@@ -1131,6 +1246,14 @@ fn reframe_aspect_label(a: ReframeAspect) -> &'static str {
     }
 }
 
+fn reframe_mode_label(m: ReframeMode) -> &'static str {
+    match m {
+        ReframeMode::SmartGameplayCenter => tl!("Smart Gameplay / Center"),
+        ReframeMode::SpeakerFaceFollow => tl!("Speaker / Face Follow"),
+        ReframeMode::StreamSplitCamTopGameBottom => tl!("Stream Split (Cam Top + Game Bottom)"),
+    }
+}
+
 fn reframe_smoothing_label(s: ReframeSmoothing) -> &'static str {
     match s {
         ReframeSmoothing::Locked => tl!("Locked"),
@@ -1189,6 +1312,24 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
         let status_resp = ui.add(egui::Label::new(egui::RichText::new(summary.clone()).font(Tokens::ui(10.5)).color(col)).wrap());
         app.auto.add("ai.autoReframe.status", status_resp.rect, &summary);
 
+        let mode_choices = [
+            (ReframeMode::SmartGameplayCenter, reframe_mode_label(ReframeMode::SmartGameplayCenter)),
+            (ReframeMode::SpeakerFaceFollow, reframe_mode_label(ReframeMode::SpeakerFaceFollow)),
+            (ReframeMode::StreamSplitCamTopGameBottom, reframe_mode_label(ReframeMode::StreamSplitCamTopGameBottom)),
+        ];
+        draw_combo_row(
+            ui,
+            &mut app.auto,
+            t,
+            &ComboRowSpec { salt: "ai-auto-reframe-mode", auto_id: "ai.autoReframe.mode", label: tl!("Reframe Mode") },
+            &mode_choices,
+            &mut app.ui.ai_tools.reframe_mode,
+        );
+        if app.ui.ai_tools.reframe_mode == ReframeMode::StreamSplitCamTopGameBottom {
+            app.ui.ai_tools.reframe_split_screen = true;
+            app.ui.ai_tools.reframe_facecam_placement = FacecamPlacement::Top;
+        }
+
         let aspect_choices = [
             (ReframeAspect::Vertical9x16, reframe_aspect_label(ReframeAspect::Vertical9x16)),
             (ReframeAspect::Portrait4x5, reframe_aspect_label(ReframeAspect::Portrait4x5)),
@@ -1235,7 +1376,7 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
             tl!("Detect corner FaceCam and split gameplay (65%) + FaceCam (35%) across two vertical panels"),
             &mut app.ui.ai_tools.reframe_split_screen,
         );
-        if app.ui.ai_tools.reframe_split_screen {
+        if app.ui.ai_tools.reframe_split_screen || app.ui.ai_tools.reframe_mode == ReframeMode::StreamSplitCamTopGameBottom {
             let fc_choices = [
                 (FacecamRegion::Auto, tl!("Auto-Detect")),
                 (FacecamRegion::LeftMiddle, tl!("Left-Middle")),
@@ -1256,30 +1397,29 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
         }
 
         ui.add_space(1.0);
-        if let Some(prog) = active_job_progress(app, app.ui.ai_tools.ai_models_download_job) {
-            let shown = nonblocking_progress_status(&prog, tl!("Downloading AI models…"));
-            draw_job_bar(ui, &mut app.auto, t, prog.fraction(), &shown, &prog, "ai.autoReframe.cancelModel");
-            return;
-        }
-        let face_onnx_ready = filmcraft_engine::ai_models::detect_model(filmcraft_engine::ai_models::AiModelKind::FaceDetect, None).is_some();
-        if face_onnx_ready {
-            ui.label(egui::RichText::new(tl!("ONNX Neural Model Ready")).font(Tokens::ui(10.5)).color(Color32::from_rgb(0x10, 0xB9, 0x81)));
-        } else {
-            let dl_btn = ui.button(tl!("Download Face Detection Model (~1.2 MB)"));
-            app.auto.add("ai.autoReframe.downloadModel", dl_btn.rect, tl!("Download Face Detection Model (~1.2 MB)"));
-            if dl_btn.on_hover_text(tl!("Download ultraface-rfb-320.onnx into local models folder for offline neural face tracking")).clicked() {
-                let ctx = ui.ctx().clone();
-                let _ = crate::menus::invoke(app, &ctx, "ai.downloadModel", json!({ "model": "face_detect" }));
-            }
-        }
+        let yolo_ready = draw_onnx_model_gate_card(
+            app,
+            ui,
+            t,
+            status,
+            &OnnxGateSpec {
+                id_prefix: "ai.autoReframe",
+                model_name: "YOLO11n Subject Tracker",
+                size_label: "~6 MB",
+                download_arg: "yolo11n",
+                kinds: &[filmcraft_engine::ai_models::AiModelKind::Yolo11n],
+            },
+        );
         if let Some(prog) = active_job_progress(app, app.ui.ai_tools.auto_reframe_job) {
             let shown = nonblocking_progress_status(&prog, tl!("Tracking subject for Auto-Reframe…"));
             draw_job_bar(ui, &mut app.auto, t, prog.fraction(), &shown, &prog, "ai.autoReframe.cancel");
             return;
         }
 
-        let ready = has_seq && has_unlocked_video;
-        let tip = if !has_seq {
+        let ready = yolo_ready && has_seq && has_unlocked_video;
+        let tip = if !yolo_ready {
+            Some(tl!("Download required model first"))
+        } else if !has_seq {
             Some(tl!("Open a sequence first"))
         } else if !has_unlocked_video {
             Some(tl!("No video clips found on unlocked tracks"))
@@ -1290,6 +1430,12 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
         let clicked = draw_primary_icon_button(ui, &mut app.auto, t, "ai.autoReframe.apply", label, Icon::Sequence, ready, true, tip);
         if ready && clicked {
             let ctx = ui.ctx().clone();
+            let is_split = app.ui.ai_tools.reframe_split_screen || app.ui.ai_tools.reframe_mode == ReframeMode::StreamSplitCamTopGameBottom;
+            let placement = if app.ui.ai_tools.reframe_mode == ReframeMode::StreamSplitCamTopGameBottom {
+                FacecamPlacement::Top
+            } else {
+                app.ui.ai_tools.reframe_facecam_placement
+            };
             let _ = crate::menus::invoke(
                 app,
                 &ctx,
@@ -1297,9 +1443,10 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
                 json!({
                     "aspect": app.ui.ai_tools.reframe_aspect.as_id(),
                     "smoothing": app.ui.ai_tools.reframe_smoothing.as_id(),
+                    "mode": app.ui.ai_tools.reframe_mode.as_id(),
                     "resizeSequence": app.ui.ai_tools.reframe_resize_sequence,
-                    "splitScreen": app.ui.ai_tools.reframe_split_screen,
-                    "facecamPlacement": app.ui.ai_tools.reframe_facecam_placement.as_id(),
+                    "splitScreen": is_split,
+                    "facecamPlacement": placement.as_id(),
                     "facecamRegion": app.ui.ai_tools.reframe_facecam_region.as_id(),
                 }),
             );
@@ -1567,6 +1714,20 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
             ui.label(egui::RichText::new(tlf!("{n} stream chapter(s) on timeline", n = chapter_count)).font(Tokens::ui(10.5)).color(t.accent));
         }
 
+        let clip_ready = draw_onnx_model_gate_card(
+            app,
+            ui,
+            t,
+            status,
+            &OnnxGateSpec {
+                id_prefix: "ai.vodChapters",
+                model_name: "CLIP ViT-B/32 (Vision + Text)",
+                size_label: "~340 MB",
+                download_arg: "clip",
+                kinds: &[filmcraft_engine::ai_models::AiModelKind::ClipVision, filmcraft_engine::ai_models::AiModelKind::ClipText],
+            },
+        );
+
         if let Some(prog) = active_job_progress(app, app.ui.ai_tools.vod_chapters_job) {
             let shown = nonblocking_progress_status(&prog, tl!("Chapterizing stream VOD…"));
             draw_job_bar(ui, &mut app.auto, t, prog.fraction(), &shown, &prog, "ai.vodChapters.cancel");
@@ -1574,8 +1735,14 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens,
         }
 
         let has_video = app.session.active_sequence().is_some_and(|seq| seq.video_tracks.iter().any(|tr| !tr.locked && !tr.items.is_empty()));
-        let ready = has_video && !app.ui.ai_tools.has_active_mutation_job();
-        let tip = if !has_video { Some(tl!("Add a video clip to the timeline first")) } else { None };
+        let ready = clip_ready && has_video && !app.ui.ai_tools.has_active_mutation_job();
+        let tip = if !clip_ready {
+            Some(tl!("Download required model first"))
+        } else if !has_video {
+            Some(tl!("Add a video clip to the timeline first"))
+        } else {
+            None
+        };
         let clicked = draw_primary_icon_button(ui, &mut app.auto, t, "ai.vodChapters.apply", tl!("Auto-Split Stream Chapters"), Icon::Marker, ready, true, tip);
         if ready && clicked {
             let ctx = ui.ctx().clone();
@@ -1710,8 +1877,36 @@ fn draw_all_in_one_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             return;
         }
 
-        let ready = !app.ui.ai_tools.all_in_one_prompt.trim().is_empty() || !app.ui.ai_tools.all_in_one_attachments.is_empty();
-        let tip = if !ready { Some(tl!("Enter a prompt or attach local files first")) } else { None };
+        let parsed_plan = filmcraft_engine::all_in_one::plan_from_prompt(&app.ui.ai_tools.all_in_one_prompt, app.ui.ai_tools.all_in_one_attachments.len());
+        let needs_reframe_model = parsed_plan.run_auto_reframe;
+        let reframe_model_ready = if needs_reframe_model {
+            let status = subtitles::status();
+            draw_onnx_model_gate_card(
+                app,
+                ui,
+                t,
+                &status,
+                &OnnxGateSpec {
+                    id_prefix: "ai.allInOne.reframe",
+                    model_name: "YOLO11n Subject Tracker",
+                    size_label: "~6 MB",
+                    download_arg: "yolo11n",
+                    kinds: &[filmcraft_engine::ai_models::AiModelKind::Yolo11n],
+                },
+            )
+        } else {
+            true
+        };
+
+        let has_input = !app.ui.ai_tools.all_in_one_prompt.trim().is_empty() || !app.ui.ai_tools.all_in_one_attachments.is_empty();
+        let ready = has_input && reframe_model_ready;
+        let tip = if !reframe_model_ready {
+            Some(tl!("Download required model first"))
+        } else if !has_input {
+            Some(tl!("Enter a prompt or attach local files first"))
+        } else {
+            None
+        };
         let clicked = draw_primary_icon_button(ui, &mut app.auto, t, "ai.allInOne.run", tl!("Generate & Apply"), Icon::Sparkle, ready, true, tip);
         if ready && clicked {
             let ctx = ui.ctx().clone();

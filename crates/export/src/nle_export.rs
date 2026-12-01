@@ -318,9 +318,97 @@ fn collect_link_groups(seq: &Sequence) -> HashMap<u64, [Option<LinkEntry>; 2]> {
 struct XmlEmitCtx<'a> {
     project: &'a Project,
     rate: FrameRate,
+    seq_w: u32,
+    seq_h: u32,
     rate_xml: String,
     emitted_files: &'a mut HashSet<ItemId>,
     link_groups: &'a HashMap<u64, [Option<LinkEntry>; 2]>,
+}
+
+fn source_dimensions(project: &Project, item: &TrackItem, fallback: (u32, u32)) -> (f64, f64) {
+    let dims = project
+        .item(item.item)
+        .and_then(|pi| match &pi.kind {
+            ItemKind::Media(mc) => mc.info.video.as_ref().map(|v| (v.width.max(1), v.height.max(1))),
+            ItemKind::Sequence(s) => Some((s.settings.width.max(1), s.settings.height.max(1))),
+            _ => None,
+        })
+        .unwrap_or(fallback);
+    (f64::from(dims.0.max(1)), f64::from(dims.1.max(1)))
+}
+
+fn write_basic_motion_filter_xml(out: &mut String, ctx: &XmlEmitCtx<'_>, item: &TrackItem) {
+    let fw = f64::from(ctx.seq_w.max(1));
+    let fh = f64::from(ctx.seq_h.max(1));
+    let (sw, sh) = source_dimensions(ctx.project, item, (ctx.seq_w, ctx.seq_h));
+    let aspect_mismatch = ((sw / sh) - (fw / fh)).abs() > 0.05;
+
+    let motion = item.effect("motion").filter(|m| m.enabled);
+    let has_custom_motion = motion.is_some_and(|m| {
+        let sc = m.param("scale").and_then(|p| p.value.as_f64()).unwrap_or(100.0);
+        let rot = m.param("rotation").and_then(|p| p.value.as_f64()).unwrap_or(0.0);
+        let pos_mod = m.param("position").is_some_and(|p| !p.keyframes.is_empty() || p.value.as_vec2().is_some_and(|v| v.x.is_finite() && v.y.is_finite()));
+        let anc_mod = m.param("anchor").is_some_and(|p| p.value.as_vec2().is_some_and(|v| v.x.is_finite() && v.y.is_finite()));
+        (sc - 100.0).abs() > 0.01 || rot.abs() > 0.01 || pos_mod || anc_mod
+    });
+
+    if !has_custom_motion && !aspect_mismatch {
+        return;
+    }
+
+    // For 16:9 (1920x1080) inside 9:16 (1080x1920), default cover scale is exact `177.8%`.
+    let cover_pct = (((fw / sw).max(fh / sh) * 100.0 * 10.0).ceil()) / 10.0;
+    let raw_scale = motion.and_then(|m| m.param("scale")).and_then(|p| p.value.as_f64()).filter(|v| v.is_finite()).unwrap_or(100.0);
+    let scale_pct = if aspect_mismatch && (raw_scale - 100.0).abs() <= 0.01 { cover_pct } else { raw_scale };
+    let rotation = motion.and_then(|m| m.param("rotation")).and_then(|p| p.value.as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0);
+
+    let pos_param = motion.and_then(|m| m.param("position"));
+    let pos_val = pos_param
+        .and_then(|p| p.value.as_vec2())
+        .filter(|v| v.x.is_finite() && v.y.is_finite())
+        .unwrap_or(filmcraft_geom::Vec2::new(fw * 0.5, fh * 0.5));
+    let anc_val = motion
+        .and_then(|m| m.param("anchor"))
+        .and_then(|p| p.value.as_vec2())
+        .filter(|v| v.x.is_finite() && v.y.is_finite())
+        .unwrap_or(filmcraft_geom::Vec2::new(sw * 0.5, sh * 0.5));
+
+    let norm_cx = ((pos_val.x - fw * 0.5) / fw).clamp(-2.0, 2.0);
+    let norm_cy = ((pos_val.y - fh * 0.5) / fh).clamp(-2.0, 2.0);
+    let norm_ax = ((anc_val.x - sw * 0.5) / sw).clamp(-2.0, 2.0);
+    let norm_ay = ((anc_val.y - sh * 0.5) / sh).clamp(-2.0, 2.0);
+
+    out.push_str("            <filter>\n              <effect>\n                <name>Basic Motion</name>\n                <effectid>basic</effectid>\n                <effectcategory>motion</effectcategory>\n                <effecttype>motion</effecttype>\n                <mediatype>video</mediatype>\n");
+    let _ = writeln!(
+        out,
+        "                <parameter>\n                  <parameterid>scale</parameterid>\n                  <name>Scale</name>\n                  <valuemin>0</valuemin>\n                  <valuemax>1000</valuemax>\n                  <value>{scale_pct:.1}</value>\n                </parameter>"
+    );
+    let _ = writeln!(
+        out,
+        "                <parameter>\n                  <parameterid>rotation</parameterid>\n                  <name>Rotation</name>\n                  <valuemin>-8640</valuemin>\n                  <valuemax>8640</valuemax>\n                  <value>{rotation:.2}</value>\n                </parameter>"
+    );
+    out.push_str("                <parameter>\n                  <parameterid>center</parameterid>\n                  <name>Center</name>\n                  <value>\n");
+    let _ = writeln!(out, "                    <horiz>{norm_cx:.5}</horiz>\n                    <vert>{norm_cy:.5}</vert>");
+    out.push_str("                  </value>\n");
+    if let Some(pp) = pos_param {
+        for kf in &pp.keyframes {
+            if let Some(v) = kf.value.as_vec2().filter(|v| v.x.is_finite() && v.y.is_finite()) {
+                let when_f = ticks_to_frames(ctx.rate, kf.time).max(0);
+                let kx = ((v.x - fw * 0.5) / fw).clamp(-2.0, 2.0);
+                let ky = ((v.y - fh * 0.5) / fh).clamp(-2.0, 2.0);
+                let _ = writeln!(
+                    out,
+                    "                  <keyframe>\n                    <when>{when_f}</when>\n                    <value>\n                      <horiz>{kx:.5}</horiz>\n                      <vert>{ky:.5}</vert>\n                    </value>\n                  </keyframe>"
+                );
+            }
+        }
+    }
+    out.push_str("                </parameter>\n");
+    let _ = writeln!(
+        out,
+        "                <parameter>\n                  <parameterid>centerOffset</parameterid>\n                  <name>Anchor Point</name>\n                  <value>\n                    <horiz>{norm_ax:.5}</horiz>\n                    <vert>{norm_ay:.5}</vert>\n                  </value>\n                </parameter>"
+    );
+    out.push_str("              </effect>\n            </filter>\n");
 }
 
 fn write_clipitem_common_xml(out: &mut String, ctx: &mut XmlEmitCtx<'_>, id_prefix: &str, track_num: usize, item: &TrackItem) {
@@ -376,7 +464,15 @@ pub fn serialize_premiere_xml(project: &Project, seq_id: ItemId) -> Result<(Stri
     let mut emitted_files: HashSet<ItemId> = HashSet::new();
     let mut rate_xml = String::with_capacity(96);
     write_rate_xml(&mut rate_xml, "            ", tb, ntsc);
-    let mut ctx = XmlEmitCtx { project, rate, rate_xml, emitted_files: &mut emitted_files, link_groups: &link_groups };
+    let mut ctx = XmlEmitCtx {
+        project,
+        rate,
+        seq_w: seq.settings.width.max(1),
+        seq_h: seq.settings.height.max(1),
+        rate_xml,
+        emitted_files: &mut emitted_files,
+        link_groups: &link_groups,
+    };
     let mut video_count = 0usize;
     let mut audio_count = 0usize;
 
@@ -387,6 +483,7 @@ pub fn serialize_premiere_xml(project: &Project, seq_id: ItemId) -> Result<(Stri
         for item in &tr.items {
             video_count += 1;
             write_clipitem_common_xml(&mut out, &mut ctx, "v", ti + 1, item);
+            write_basic_motion_filter_xml(&mut out, &ctx, item);
             if let Some(lk) = item.link
                 && let Some([Some(a), Some(b)]) = ctx.link_groups.get(&lk)
             {
@@ -803,5 +900,29 @@ mod tests {
         assert_eq!(events, 5_000);
         assert!(edl.contains("5000  12H_STRE AA/V"));
         assert!(edl_ms < 25.0, "5,000-cut EDL export took {edl_ms:.2} ms (limit < 25 ms)");
+    }
+
+    #[test]
+    fn premiere_xml_writes_177_8_scale_and_centered_anchor_on_every_post_cut_9_16_clipitem() {
+        let mut project = Project::new("Reframe9x16");
+        let media = make_media_item(1, "GameClip", r"C:\Clips\game.mp4", FrameRate::FPS_60, 60.0);
+        project.items.insert(ItemId(1), media);
+
+        let mut settings = SequenceSettings { frame_rate: FrameRate::FPS_60, ..Default::default() };
+        settings.width = 1080;
+        settings.height = 1920;
+        let seq_id = project.new_sequence("Vertical Cuts", settings, 1, 1, None);
+        let seq = project.sequence_mut(seq_id).unwrap();
+        for i in 0..3u64 {
+            let st = (i as f64) * 4.0;
+            seq.video_tracks[0].items.push(make_track_item(10 + i, 1, "Cut", st, 4.0, st * 2.0, Some(500 + i)));
+            seq.audio_tracks[0].items.push(make_track_item(20 + i, 1, "Cut", st, 4.0, st * 2.0, Some(500 + i)));
+        }
+
+        let (xml, vc, ac) = serialize_premiere_xml(&project, seq_id).unwrap();
+        assert_eq!((vc, ac), (3, 3));
+        assert_eq!(xml.matches("<effectid>basic</effectid>").count(), 3, "every cut clipitem must inherit Basic Motion");
+        assert_eq!(xml.matches("<value>177.8</value>").count(), 3, "every cut clipitem must inherit Scale = 177.8%");
+        assert_eq!(xml.matches("<parameterid>centerOffset</parameterid>").count(), 3, "every cut clipitem must emit centered anchor");
     }
 }

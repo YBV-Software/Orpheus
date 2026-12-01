@@ -36,10 +36,10 @@ use crate::{EngineError, Job, Result, Session};
 
 /// Downscaled longest frame dimension (px) used during subject saliency analysis.
 const ANALYSIS_MAX_DIM: f64 = 192.0;
-/// Sampling interval (200 ms = 5 Hz) across each video clip.
-const SAMPLE_INTERVAL_MS: i64 = 200;
-/// Maximum sampled frames per clip (20 minutes at 5 Hz) to bound memory and CPU time.
-const MAX_SAMPLES_PER_CLIP: usize = 6_000;
+/// Sampling interval (140 ms ~= 7.1 FPS, within 6–8 FPS) across each post-cut video clip.
+const SAMPLE_INTERVAL_MS: i64 = 140;
+/// Maximum sampled frames per clip (20 minutes at ~7 FPS) to bound memory and CPU time.
+const MAX_SAMPLES_PER_CLIP: usize = 8_500;
 /// Maximum cached clip reframe plans per session.
 const CACHE_CAPACITY: usize = 64;
 
@@ -214,12 +214,47 @@ impl FacecamRegion {
     }
 }
 
+/// Subject-tracking mode for AI Auto-Reframe 9:16.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReframeMode {
+    /// Ignores corner webcams and small background NPCs (`area < 8%`); tracks visual motion/saliency
+    /// with a wide `±12%` deadzone and heavy temporal smoothing to stay rock-steady on gameplay.
+    #[default]
+    SmartGameplayCenter,
+    /// Tracks primary foreground person/face (`area >= 8%`, near horizontal center) with EMA smoothing.
+    SpeakerFaceFollow,
+    /// Composites a dual-crop 9:16 frame with corner FaceCam on top 35% and centered gameplay on bottom 65%.
+    StreamSplitCamTopGameBottom,
+}
+
+impl ReframeMode {
+    pub fn from_str_param(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace(['-', '_', ' ', '/'], "").as_str() {
+            "smartgameplaycenter" | "gameplay" | "smartgameplay" | "center" => Some(Self::SmartGameplayCenter),
+            "speakerfacefollow" | "speaker" | "face" | "facefollow" | "talkinghead" => Some(Self::SpeakerFaceFollow),
+            "streamsplitcamtopgamebottom" | "streamsplit" | "splitscreen" | "camtop" => Some(Self::StreamSplitCamTopGameBottom),
+            _ => None,
+        }
+    }
+
+    pub fn as_id(self) -> &'static str {
+        match self {
+            Self::SmartGameplayCenter => "smartGameplayCenter",
+            Self::SpeakerFaceFollow => "speakerFaceFollow",
+            Self::StreamSplitCamTopGameBottom => "streamSplitCamTopGameBottom",
+        }
+    }
+}
+
 /// Configuration for an AI Auto-Reframe pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoReframeOptions {
     pub aspect: ReframeAspect,
     pub smoothing: ReframeSmoothing,
+    #[serde(default)]
+    pub mode: ReframeMode,
     pub resize_sequence: bool,
     pub split_screen: bool,
     pub facecam_placement: FacecamPlacement,
@@ -232,6 +267,7 @@ impl Default for AutoReframeOptions {
         Self {
             aspect: ReframeAspect::Vertical9x16,
             smoothing: ReframeSmoothing::SmoothPan,
+            mode: ReframeMode::SmartGameplayCenter,
             resize_sequence: true,
             split_screen: false,
             facecam_placement: FacecamPlacement::Bottom,
@@ -267,12 +303,14 @@ impl Default for FrameSubject {
     }
 }
 
-/// Computed scale and Motion `position` keyframes for one timeline video clip.
+/// Computed scale, explicit source-space anchor, and Motion `position` keyframes for one timeline video clip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipReframePlan {
     pub clip_id: ClipId,
     pub scale_pct: f64,
+    /// Explicit source-space anchor point (e.g. `(960.0, 540.0)` for 1080p) so every cut clip stays vertically centered.
+    pub anchor: Vec2,
     /// `(media_time, sequence_position_px)`
     pub keyframes: Vec<(Tick, Vec2)>,
     pub split_screen: Option<SplitScreenOverlayPlan>,
@@ -316,13 +354,15 @@ struct ReframeCacheKey {
     duration: i64,
     speed_bits: u64,
     reverse: bool,
+    src_w: u32,
+    src_h: u32,
     target_w: u32,
     target_h: u32,
     options: AutoReframeOptions,
 }
 
 impl ReframeCacheKey {
-    fn from_item(item: &TrackItem, target_w: u32, target_h: u32, options: AutoReframeOptions) -> Self {
+    fn from_item(item: &TrackItem, src_w: u32, src_h: u32, target_w: u32, target_h: u32, options: AutoReframeOptions) -> Self {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         item.item.0.hash(&mut h);
         Self {
@@ -331,6 +371,8 @@ impl ReframeCacheKey {
             duration: item.duration.0,
             speed_bits: item.speed.to_bits(),
             reverse: item.reverse,
+            src_w,
+            src_h,
             target_w,
             target_h,
             options,
@@ -388,13 +430,28 @@ fn check_cancelled(progress: Option<&Progress>) -> std::result::Result<(), Strin
     if progress.is_some_and(|p| p.cancel.load(Ordering::Relaxed)) { Err("Cancelled".into()) } else { Ok(()) }
 }
 
-/// Check if an optional local face-detection `.onnx` model exists in `<data_dir>/models` or next
-/// to the executable. No network requests are ever made.
+/// Check if an optional local subject/face-detection `.onnx` model (`yolo11n.onnx` or `ultraface`)
+/// exists in `<data_dir>/models` or next to the executable. No network requests are ever made.
 pub fn detect_local_face_onnx(models_dir: Option<&Path>) -> Option<PathBuf> {
-    crate::ai_models::detect_model(crate::ai_models::AiModelKind::FaceDetect, models_dir)
+    crate::ai_models::detect_model(crate::ai_models::AiModelKind::Yolo11n, models_dir)
+        .or_else(|| crate::ai_models::detect_model(crate::ai_models::AiModelKind::FaceDetect, models_dir))
 }
 
-/// Pure-Rust face-region, skin-chroma, spatial-contrast, and temporal-motion saliency tracker.
+fn rgba_to_luma(rgba: &[u8], n_px: usize) -> Vec<f32> {
+    let mut luma = vec![0.0_f32; n_px];
+    for i in 0..n_px {
+        let base = i * 4;
+        let r = f32::from(rgba[base]);
+        let g = f32::from(rgba[base + 1]);
+        let b = f32::from(rgba[base + 2]);
+        let a = f32::from(rgba[base + 3]) / 255.0;
+        luma[i] = ((0.299 * r + 0.587 * g + 0.114 * b) / 255.0) * a;
+    }
+    luma
+}
+
+/// Pure-Rust face-region, skin-chroma, spatial-contrast, and temporal-motion saliency tracker,
+/// accelerated by `YOLO11n` ONNX (preferred) or `FaceDetect` ONNX via `ort` when installed.
 ///
 /// Evaluates an RGBA8 frame (`width * height * 4` bytes) and optional previous-frame luma buffer
 /// (`width * height` floats in `0.0..=1.0`), returning the primary subject centroid `(x, y)` in
@@ -405,19 +462,16 @@ pub fn detect_frame_subject_rgba(rgba: &[u8], width: usize, height: usize, prev_
         return (FrameSubject::default(), Vec::new());
     }
 
+    if let Some(yolo_path) = crate::ai_models::detect_model(crate::ai_models::AiModelKind::Yolo11n, None)
+        && let Some(b) = crate::ai_models::infer_yolo11n_subject_onnx(&yolo_path, rgba, width, height)
+    {
+        return (FrameSubject { x: b.cx, y: b.cy, confidence: b.conf.clamp(0.0, 1.0) }, rgba_to_luma(rgba, n_px));
+    }
+
     if let Some(model_path) = crate::ai_models::detect_model(crate::ai_models::AiModelKind::FaceDetect, None)
         && let Some((cx, cy, conf)) = crate::ai_models::infer_face_bbox_onnx(&model_path, rgba, width, height)
     {
-        let mut luma = vec![0.0_f32; n_px];
-        for i in 0..n_px {
-            let base = i * 4;
-            let r = f32::from(rgba[base]);
-            let g = f32::from(rgba[base + 1]);
-            let b = f32::from(rgba[base + 2]);
-            let a = f32::from(rgba[base + 3]) / 255.0;
-            luma[i] = ((0.299 * r + 0.587 * g + 0.114 * b) / 255.0) * a;
-        }
-        return (FrameSubject { x: cx, y: cy, confidence: conf.clamp(0.0, 1.0) }, luma);
+        return (FrameSubject { x: cx, y: cy, confidence: conf.clamp(0.0, 1.0) }, rgba_to_luma(rgba, n_px));
     }
 
     let mut luma = vec![0.0_f32; n_px];
@@ -931,8 +985,105 @@ pub fn detect_corner_facecam_rgba(rgba: &[u8], width: usize, height: usize) -> O
     best
 }
 
+/// Returns `true` if `b` sits inside a corner webcam PiP zone (`area < 14%` near any frame corner).
+pub fn is_corner_webcam_box(b: &crate::ai_models::OnnxFaceBox) -> bool {
+    let area = (b.x1 - b.x0).max(0.0) * (b.y1 - b.y0).max(0.0);
+    let in_side = b.cx < 0.28 || b.cx > 0.72;
+    let in_vert = b.cy < 0.35 || b.cy > 0.65;
+    area < 0.14 && in_side && in_vert
+}
+
+/// Returns `true` if `b` is a primary foreground subject (`area >= 8%`, not a corner webcam or tiny NPC).
+pub fn is_valid_foreground_subject(b: &crate::ai_models::OnnxFaceBox) -> bool {
+    let area = (b.x1 - b.x0).max(0.0) * (b.y1 - b.y0).max(0.0);
+    area >= 0.08 && !is_corner_webcam_box(b)
+}
+
+/// Mode-aware subject detector:
+/// - `SmartGameplayCenter`: ignores corner webcams and small background NPCs (`area < 8%`); tracks
+///   center-weighted visual motion/saliency so the camera stays rock-steady on gameplay.
+/// - `SpeakerFaceFollow`: tracks primary foreground person/face (`area >= 8%`) with YOLO11n / FaceDetect.
+/// - `StreamSplitCamTopGameBottom`: tracks centered gameplay action while FaceCam is split to top 35%.
+pub fn detect_frame_subject_for_mode(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    prev_luma: Option<&[f32]>,
+    mode: ReframeMode,
+) -> (FrameSubject, Vec<f32>) {
+    let n_px = width.checked_mul(height).unwrap_or(0);
+    if width < 4 || height < 4 || n_px == 0 || rgba.len() < n_px.saturating_mul(4) {
+        return (FrameSubject::default(), Vec::new());
+    }
+
+    if mode == ReframeMode::SpeakerFaceFollow {
+        if let Some(yolo_path) = crate::ai_models::detect_model(crate::ai_models::AiModelKind::Yolo11n, None)
+            && let Some(b) = crate::ai_models::infer_yolo11n_subject_onnx(&yolo_path, rgba, width, height)
+            && is_valid_foreground_subject(&b)
+        {
+            return (FrameSubject { x: b.cx, y: b.cy, confidence: b.conf.clamp(0.0, 1.0) }, rgba_to_luma(rgba, n_px));
+        }
+        if let Some(model_path) = crate::ai_models::detect_model(crate::ai_models::AiModelKind::FaceDetect, None)
+            && let Some(b) = crate::ai_models::infer_face_box_onnx(&model_path, rgba, width, height)
+            && !is_corner_webcam_box(&b)
+        {
+            return (FrameSubject { x: b.cx, y: b.cy, confidence: b.conf.clamp(0.0, 1.0) }, rgba_to_luma(rgba, n_px));
+        }
+        return detect_frame_subject_rgba(rgba, width, height, prev_luma);
+    }
+
+    // SmartGameplayCenter / StreamSplitCamTopGameBottom: ignore corner webcam zones & small NPCs;
+    // compute motion/contrast saliency strongly anchored to horizontal center (0.50).
+    let luma = rgba_to_luma(rgba, n_px);
+    let use_prev = prev_luma.filter(|p| p.len() == n_px);
+    let mut sum_x = 0.0_f64;
+    let mut sum_w = 0.0_f64;
+
+    for y in 1..height - 1 {
+        let v_norm = (y as f64 + 0.5) / height as f64;
+        for x in 1..width - 1 {
+            let u_norm = (x as f64 + 0.5) / width as f64;
+            // Exclude corner webcam/HUD zones so corner overlays never pull the camera.
+            if (u_norm < 0.28 || u_norm > 0.72) && (v_norm < 0.35 || v_norm > 0.65) {
+                continue;
+            }
+            let idx = y * width + x;
+            let gx = luma[idx + 1] - luma[idx - 1];
+            let gy = luma[idx + width] - luma[idx - width];
+            let grad = (gx * gx + gy * gy).sqrt();
+            let motion = use_prev.map_or(0.0_f32, |prev| {
+                let d = (luma[idx] - prev[idx]).abs();
+                if d > 0.04 { d - 0.04 } else { 0.0 }
+            });
+            let center_w = (1.0 - (u_norm - 0.5).powi(2) * 1.4).clamp(0.15, 1.0);
+            let w = (f64::from(motion) * 3.0 + f64::from(grad * grad) * 0.45) * center_w;
+            if w > 1e-4 {
+                sum_x += w * u_norm;
+                sum_w += w;
+            }
+        }
+    }
+    let target_x = if sum_w > 1e-3 {
+        // Blend 65% center anchor + 35% sustained motion saliency so gameplay stays steady on crosshair.
+        (0.65 * 0.5 + 0.35 * (sum_x / sum_w)).clamp(0.18, 0.82)
+    } else {
+        0.5
+    };
+    (FrameSubject { x: target_x, y: 0.5, confidence: (sum_w / (n_px as f64) * 20.0).clamp(0.2, 1.0) }, luma)
+}
+
 /// Smooth raw per-frame subject detections into a jitter-free normalized camera path `(u, v)`.
 pub fn smooth_subject_trajectory(samples: &[(Tick, FrameSubject)], smoothing: ReframeSmoothing) -> Vec<(Tick, (f64, f64))> {
+    smooth_subject_trajectory_for_mode(samples, smoothing, ReframeMode::SpeakerFaceFollow)
+}
+
+/// Mode-aware trajectory smoothing: `SmartGameplayCenter` uses a wide `±12%` deadzone and heavy
+/// temporal EMA smoothing (`alpha_x = 0.08`) so gameplay never jitters on minor action.
+pub fn smooth_subject_trajectory_for_mode(
+    samples: &[(Tick, FrameSubject)],
+    smoothing: ReframeSmoothing,
+    mode: ReframeMode,
+) -> Vec<(Tick, (f64, f64))> {
     if samples.is_empty() {
         return Vec::new();
     }
@@ -963,8 +1114,9 @@ pub fn smooth_subject_trajectory(samples: &[(Tick, FrameSubject)], smoothing: Re
         pre.push((samples[i].0, x.clamp(0.05, 0.95), y.clamp(0.08, 0.92)));
     }
 
-    let (dead_x, dead_y, alpha_x, alpha_y, _) = smoothing.damping_params();
-    let mut cam_x = pre[0].1;
+    let (base_dead_x, dead_y, base_alpha_x, alpha_y, _) = smoothing.damping_params();
+    let (dead_x, alpha_x) = if mode == ReframeMode::SmartGameplayCenter { (0.12_f64, 0.08_f64) } else { (base_dead_x, base_alpha_x) };
+    let mut cam_x = if mode == ReframeMode::SmartGameplayCenter { 0.5 } else { pre[0].1 };
     let mut cam_y = pre[0].2;
     let mut out = Vec::with_capacity(n);
 
@@ -999,11 +1151,11 @@ pub fn build_clip_reframe_plan(
     let sw = f64::from(target_seq_size.0.max(1));
     let sh = f64::from(target_seq_size.1.max(1));
 
-    // Scale to completely cover the target canvas with a tiny 0.1% subpixel guard against seams.
+    // Scale to completely cover the target canvas: for 16:9 (1920x1080) -> 9:16 (1080x1920),
+    // `1920 / 1080 * 100 = 177.777...` rounds up to exact `177.8%` with zero black bars.
     let cover_scale = (sw / src_w).max(sh / src_h);
     let min_reframe_scale = if !resize_sequence && ((sw / src_w) - (sh / src_h)).abs() < 0.02 { cover_scale * 1.22 } else { cover_scale };
-    let scale_factor = min_reframe_scale.max(0.1) * 1.001;
-    let scale_pct = ((scale_factor * 100.0) * 100.0).round() / 100.0;
+    let scale_pct = ((min_reframe_scale.max(0.1) * 100.0 * 10.0).ceil()) / 10.0;
     let eff_scale = scale_pct / 100.0;
 
     let scaled_w = src_w * eff_scale;
@@ -1012,22 +1164,29 @@ pub fn build_clip_reframe_plan(
     let max_shift_y = ((scaled_h - sh) * 0.5).max(0.0);
     let center_x = sw * 0.5;
     let center_y = sh * 0.5;
+    // Explicit centered source anchor (e.g. `(960.0, 540.0)` for 1080p) so every cut clip stays centered.
+    let anchor = Vec2::new((src_w * 0.5 * 10.0).round() / 10.0, (src_h * 0.5 * 10.0).round() / 10.0);
+    let lock_vertical_center = max_shift_y <= 4.0;
 
     let to_seq_pos = |(u, v): (f64, f64)| -> Vec2 {
         let dx = (u.clamp(0.0, 1.0) - 0.5) * scaled_w;
-        let dy = (v.clamp(0.0, 1.0) - 0.5) * scaled_h;
         let px = (center_x - dx).clamp(center_x - max_shift_x, center_x + max_shift_x);
-        let py = (center_y - dy).clamp(center_y - max_shift_y, center_y + max_shift_y);
+        let py = if lock_vertical_center {
+            center_y
+        } else {
+            let dy = (v.clamp(0.0, 1.0) - 0.5) * scaled_h;
+            (center_y - dy).clamp(center_y - max_shift_y, center_y + max_shift_y)
+        };
         Vec2::new((px * 10.0).round() / 10.0, (py * 10.0).round() / 10.0)
     };
 
     if smoothed_path.is_empty() {
-        return ClipReframePlan { clip_id, scale_pct, keyframes: vec![(Tick::ZERO, Vec2::new(center_x, center_y))], split_screen: None };
+        return ClipReframePlan { clip_id, scale_pct, anchor, keyframes: vec![(Tick::ZERO, Vec2::new(center_x, center_y))], split_screen: None };
     }
 
     if smoothing == ReframeSmoothing::Locked || smoothed_path.len() == 1 {
         let pos = to_seq_pos(smoothed_path[0].1);
-        return ClipReframePlan { clip_id, scale_pct, keyframes: vec![(smoothed_path[0].0, pos)], split_screen: None };
+        return ClipReframePlan { clip_id, scale_pct, anchor, keyframes: vec![(smoothed_path[0].0, pos)], split_screen: None };
     }
 
     let (_, _, _, _, min_delta_px) = smoothing.damping_params();
@@ -1057,7 +1216,7 @@ pub fn build_clip_reframe_plan(
     }
 
     keyframes.sort_by_key(|(t, _)| *t);
-    ClipReframePlan { clip_id, scale_pct, keyframes, split_screen: None }
+    ClipReframePlan { clip_id, scale_pct, anchor, keyframes, split_screen: None }
 }
 
 pub fn build_split_screen_plan(
@@ -1074,12 +1233,19 @@ pub fn build_split_screen_plan(
     let sw = f64::from(target_seq_size.0.max(1));
     let sh = f64::from(target_seq_size.1.max(1));
 
-    // Gameplay fills 55% of the vertical frame; FaceCam fills the remaining 45%.
-    let game_h = sh * 0.55;
-    let cam_h = sh * 0.45;
-    let (game_cy, cam_cy) = match placement {
-        FacecamPlacement::Bottom => (game_h * 0.5, game_h + cam_h * 0.5),
-        FacecamPlacement::Top => (cam_h + game_h * 0.5, cam_h * 0.5),
+    // Bottom FaceCam (legacy default): Gameplay top 55% + FaceCam bottom 45%.
+    // Top FaceCam (`Stream Split (Cam Top + Game Bottom)`): FaceCam top 35% + Centered Gameplay bottom 65%.
+    let (game_h, cam_h, game_cy, cam_cy) = match placement {
+        FacecamPlacement::Bottom => {
+            let gh = sh * 0.55;
+            let ch = sh * 0.45;
+            (gh, ch, gh * 0.5, gh + ch * 0.5)
+        }
+        FacecamPlacement::Top => {
+            let ch = sh * 0.35;
+            let gh = sh * 0.65;
+            (gh, ch, ch + gh * 0.5, ch * 0.5)
+        }
     };
     let center_x = sw * 0.5;
 
@@ -1175,7 +1341,7 @@ pub fn build_split_screen_plan(
         gameplay_anchor,
     };
 
-    ClipReframePlan { clip_id, scale_pct: game_scale, keyframes: game_keyframes, split_screen: Some(overlay) }
+    ClipReframePlan { clip_id, scale_pct: game_scale, anchor: gameplay_anchor, keyframes: game_keyframes, split_screen: Some(overlay) }
 }
 
 fn collect_reframe_work(s: &Session, seq_id: ItemId, options: AutoReframeOptions, cmd: &str) -> Result<Vec<ClipReframeWork>> {
@@ -1232,7 +1398,7 @@ fn collect_reframe_work(s: &Session, seq_id: ItemId, options: AutoReframeOptions
             .or_else(|| s.project.source_size(it.item))
             .unwrap_or((seq.settings.width.max(1), seq.settings.height.max(1)));
 
-        let cache_key = ReframeCacheKey::from_item(it, target_w, target_h, options);
+        let cache_key = ReframeCacheKey::from_item(it, src_w, src_h, target_w, target_h, options);
         let cached_plan = s.auto_reframe_cache.get(&cache_key);
 
         let mut samples = Vec::new();
@@ -1263,7 +1429,9 @@ fn run_reframe_worker(
 
     for (clip_idx, w) in work.into_iter().enumerate() {
         check_cancelled(Some(prog))?;
-        if let Some(plan) = w.cached_plan {
+        if let Some(mut plan) = w.cached_plan {
+            // Re-bind cached plan to the current post-cut clip id so duplicate-signature segments never get skipped.
+            plan.clip_id = w.clip_id;
             done_samples += 1;
             let pct = ((done_samples as f64 / total_samples as f64) * 95.0) as u64;
             prog.done.store(pct.min(100), Ordering::Relaxed);
@@ -1297,7 +1465,7 @@ fn run_reframe_worker(
                                 best_boxes[c] = Some(cbox);
                             }
                         }
-                        let (subj, luma) = detect_frame_subject_rgba(&rgba, fw, fh, prev_luma.as_deref());
+                        let (subj, luma) = detect_frame_subject_for_mode(&rgba, fw, fh, prev_luma.as_deref(), options.mode);
                         prev_luma = Some(luma);
                         subj
                     }
@@ -1313,7 +1481,7 @@ fn run_reframe_worker(
             *lock(&prog.status) = format!("Tracking subject (clip {})…", clip_idx + 1);
         }
 
-        let smoothed = smooth_subject_trajectory(&raw_detections, options.smoothing);
+        let smoothed = smooth_subject_trajectory_for_mode(&raw_detections, options.smoothing, options.mode);
         let chosen_facecam = if options.split_screen {
             manual_facecam.or_else(|| {
                 let best_zone = (0..8).max_by(|&a, &b| zone_votes[a].total_cmp(&zone_votes[b]))?;
@@ -1440,7 +1608,7 @@ fn remove_overlapping_facecam_overlays(seq: &mut filmcraft_project::Sequence, pl
 
 fn apply_clip_plan_to_item(it: &mut TrackItem, plan: &ClipReframePlan, target_w: u32, target_h: u32) -> usize {
     it.scale_to_frame = false;
-    let anchor = plan.split_screen.map_or_else(|| Vec2::new(f64::NAN, f64::NAN), |s| s.gameplay_anchor);
+    let anchor = plan.split_screen.map_or(plan.anchor, |s| s.gameplay_anchor);
     clear_transform_keyframes(it, anchor);
     let mut kf_done = 0usize;
     if let Some(motion) = it.effect_mut("motion") {
@@ -1628,17 +1796,22 @@ fn parse_options(p: &Value, cmd: &str) -> Result<AutoReframeOptions> {
         Some(raw) => ReframeSmoothing::from_str_param(raw).ok_or_else(|| bad(cmd, format!("unknown smoothing `{raw}`")))?,
         None => ReframeSmoothing::SmoothPan,
     };
+    let mode = match str_p(p, "mode") {
+        Some(raw) => ReframeMode::from_str_param(raw).ok_or_else(|| bad(cmd, format!("unknown mode `{raw}`")))?,
+        None => ReframeMode::SmartGameplayCenter,
+    };
     let resize_sequence = bool_p(p, "resizeSequence").unwrap_or(true);
-    let split_screen = bool_p(p, "splitScreen").unwrap_or(false);
+    let split_screen = bool_p(p, "splitScreen").unwrap_or(mode == ReframeMode::StreamSplitCamTopGameBottom);
     let facecam_placement = match str_p(p, "facecamPlacement") {
         Some(raw) => FacecamPlacement::from_str_param(raw).ok_or_else(|| bad(cmd, format!("unknown facecamPlacement `{raw}`")))?,
+        None if mode == ReframeMode::StreamSplitCamTopGameBottom => FacecamPlacement::Top,
         None => FacecamPlacement::Bottom,
     };
     let facecam_region = match str_p(p, "facecamRegion").or_else(|| str_p(p, "facecamPosition")) {
         Some(raw) => FacecamRegion::from_str_param(raw).ok_or_else(|| bad(cmd, format!("unknown facecamRegion `{raw}`")))?,
         None => FacecamRegion::Auto,
     };
-    Ok(AutoReframeOptions { aspect, smoothing, resize_sequence, split_screen, facecam_placement, facecam_region })
+    Ok(AutoReframeOptions { aspect, smoothing, mode, resize_sequence, split_screen, facecam_placement, facecam_region })
 }
 
 fn is_already_reframed(s: &Session, seq_id: ItemId, options: AutoReframeOptions, plans: &[(ReframeCacheKey, ClipReframePlan)]) -> bool {
@@ -2351,5 +2524,33 @@ mod tests {
         .unwrap();
         let track_b = &s_b.project.sequence(seq_b).unwrap().caption_tracks[0];
         assert!((track_b.style.margin - 0.45).abs() < 1e-4, "Order B subtitles should move above 45% bottom facecam, got margin={}", track_b.style.margin);
+    }
+
+    #[test]
+    fn reframe_modes_reject_small_npcs_hold_gameplay_deadzone_and_split_35_65_top_cam() {
+        // Small background NPC (area = 0.04 < 0.08) and corner webcam must be rejected as foreground subjects.
+        let small_npc = crate::ai_models::OnnxFaceBox { x0: 0.70, y0: 0.40, x1: 0.90, y1: 0.60, cx: 0.80, cy: 0.50, conf: 0.9 };
+        assert!(!is_valid_foreground_subject(&small_npc));
+        let corner_cam = crate::ai_models::OnnxFaceBox { x0: 0.02, y0: 0.02, x1: 0.24, y1: 0.28, cx: 0.13, cy: 0.15, conf: 0.95 };
+        assert!(is_corner_webcam_box(&corner_cam));
+        assert!(!is_valid_foreground_subject(&corner_cam));
+        let speaker = crate::ai_models::OnnxFaceBox { x0: 0.30, y0: 0.15, x1: 0.70, y1: 0.85, cx: 0.50, cy: 0.50, conf: 0.92 };
+        assert!(is_valid_foreground_subject(&speaker));
+
+        // SmartGameplayCenter +-12% deadzone holds camera dead-center at 0.50 for minor side action.
+        let samples = vec![
+            (Tick::from_seconds_f64(0.0), FrameSubject { x: 0.58, y: 0.5, confidence: 0.9 }),
+            (Tick::from_seconds_f64(0.2), FrameSubject { x: 0.42, y: 0.5, confidence: 0.9 }),
+            (Tick::from_seconds_f64(0.4), FrameSubject { x: 0.55, y: 0.5, confidence: 0.9 }),
+        ];
+        let path = smooth_subject_trajectory_for_mode(&samples, ReframeSmoothing::SmoothPan, ReframeMode::SmartGameplayCenter);
+        assert!(path.iter().all(|(_, (u, _))| (*u - 0.5).abs() < 1e-6), "minor offsets within +-12% deadzone must stay at 0.50: {path:?}");
+
+        // StreamSplitCamTopGameBottom (FacecamPlacement::Top) places FaceCam in top 35% and gameplay in bottom 65%.
+        let cam_box = FacecamRegion::TopLeft.manual_box().unwrap();
+        let plan = build_split_screen_plan(ClipId(1), (1920, 1080), (1080, 1920), FacecamPlacement::Top, cam_box, ReframeSmoothing::SmoothPan, &[]);
+        let split = plan.split_screen.unwrap();
+        assert!((split.facecam_pos.y - 1920.0 * 0.35 * 0.5).abs() < 1.0, "cam top 35% center expected, got {}", split.facecam_pos.y);
+        assert!((plan.keyframes[0].1.y - 1920.0 * (0.35 + 0.65 * 0.5)).abs() < 1.0, "game bottom 65% center expected, got {}", plan.keyframes[0].1.y);
     }
 }
