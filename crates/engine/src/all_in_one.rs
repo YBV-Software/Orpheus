@@ -28,16 +28,540 @@ use crate::{EngineError, Job, Result, Session};
 
 const MAX_ATTACHMENTS: usize = 16;
 const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CUSTOM_SKILL_FILES: usize = 64;
+const MAX_CUSTOM_SKILL_BYTES: u64 = 256 * 1024;
 
-/// Structured multi-step timeline execution plan derived from a natural-language prompt.
+/// Deterministic, repeatable Editing Skill Recipe that configures silence-cut thresholds,
+/// zoom-punch cadence, audio loudness/EQ targets, subtitle style presets, and aspect ratio / reframe rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditingSkillRecipe {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub tagline: String,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub remove_pauses: bool,
+    #[serde(default = "default_silence_threshold_db")]
+    pub silence_threshold_db: f64,
+    #[serde(default = "default_min_pause_ms")]
+    pub min_pause_ms: f64,
+    #[serde(default = "default_pause_padding_ms")]
+    pub pause_padding_ms: f64,
+    #[serde(default)]
+    pub zoom_punch_scale: Option<f64>,
+    #[serde(default)]
+    pub zoom_punch_interval_sec: Option<f64>,
+    #[serde(default)]
+    pub enhance_audio: bool,
+    #[serde(default)]
+    pub audio_normalize: bool,
+    #[serde(default)]
+    pub audio_target_lufs: Option<f64>,
+    #[serde(default = "default_audio_peak_db")]
+    pub audio_peak_db: f64,
+    #[serde(default)]
+    pub generate_subtitles: bool,
+    #[serde(default = "default_subtitle_style")]
+    pub subtitle_style: String,
+    #[serde(default)]
+    pub subtitle_summary: String,
+    #[serde(default = "default_aspect_ratio")]
+    pub aspect_ratio: String,
+    #[serde(default)]
+    pub auto_reframe: bool,
+    #[serde(default = "default_reframe_mode")]
+    pub reframe_mode: String,
+    #[serde(default)]
+    pub reframe_split_screen: bool,
+}
+
+fn default_silence_threshold_db() -> f64 {
+    -38.0
+}
+fn default_min_pause_ms() -> f64 {
+    400.0
+}
+fn default_pause_padding_ms() -> f64 {
+    80.0
+}
+fn default_audio_peak_db() -> f64 {
+    -3.0
+}
+fn default_subtitle_style() -> String {
+    "sentences".into()
+}
+fn default_aspect_ratio() -> String {
+    "16:9".into()
+}
+fn default_reframe_mode() -> String {
+    "smartGameplayCenter".into()
+}
+
+impl EditingSkillRecipe {
+    /// Clamp untrusted numeric fields loaded from custom `.json` / `.md` skill files.
+    pub fn sanitized(mut self) -> Self {
+        self.id = self.id.trim().chars().take(64).collect();
+        self.name = self.name.trim().chars().take(80).collect();
+        self.tagline = self.tagline.trim().chars().take(80).collect();
+        self.silence_threshold_db = if self.silence_threshold_db.is_finite() { self.silence_threshold_db.clamp(-60.0, -15.0) } else { -38.0 };
+        self.min_pause_ms = if self.min_pause_ms.is_finite() { self.min_pause_ms.clamp(150.0, 2000.0) } else { 400.0 };
+        self.pause_padding_ms = if self.pause_padding_ms.is_finite() { self.pause_padding_ms.clamp(0.0, 1000.0) } else { 80.0 };
+        self.zoom_punch_scale = self.zoom_punch_scale.filter(|v| v.is_finite() && *v > 100.0).map(|v| v.clamp(101.0, 150.0));
+        self.zoom_punch_interval_sec = self.zoom_punch_interval_sec.filter(|v| v.is_finite() && *v >= 2.0).map(|v| v.clamp(2.0, 120.0));
+        self.audio_target_lufs = self.audio_target_lufs.filter(|v| v.is_finite()).map(|v| v.clamp(-24.0, -6.0));
+        self.audio_peak_db = if self.audio_peak_db.is_finite() { self.audio_peak_db.clamp(-12.0, 0.0) } else { -3.0 };
+        if self.subtitle_style.trim().is_empty() {
+            self.subtitle_style = "sentences".into();
+        }
+        if self.subtitle_summary.trim().is_empty() {
+            self.subtitle_summary = match self.subtitle_style.to_ascii_lowercase().as_str() {
+                "tiktok" | "tiktokcenterpop" | "center_pop" => "High-contrast centered kinetic".into(),
+                "reels" | "reelsshort" => "Bold lower-middle gaming".into(),
+                _ => "Clean lower-third subtitles".into(),
+            };
+        }
+        if self.aspect_ratio.trim().is_empty() {
+            self.aspect_ratio = if self.auto_reframe { "9:16".into() } else { "16:9".into() };
+        }
+        if self.reframe_mode.trim().is_empty() {
+            self.reframe_mode = "smartGameplayCenter".into();
+        }
+        self
+    }
+
+    /// Compact human-readable guardrail strings for UI summary cards.
+    pub fn guardrail_lines(&self) -> Vec<(String, String)> {
+        let cut = if self.remove_pauses {
+            format!("{:.0} dB · min {:.2}s", self.silence_threshold_db, self.min_pause_ms / 1000.0)
+        } else {
+            "Off".into()
+        };
+        let zoom = match (self.zoom_punch_scale, self.zoom_punch_interval_sec) {
+            (Some(sc), Some(sec)) => format!("{sc:.0}% punch every {sec:.0}s"),
+            (Some(sc), None) => format!("{sc:.0}% static"),
+            _ => "None (0 keyframes)".into(),
+        };
+        let audio = match (self.enhance_audio, self.audio_target_lufs, self.audio_normalize) {
+            (true, Some(lufs), true) => format!("Vocal EQ + {lufs:.0} LUFS / {:.0} dB", self.audio_peak_db),
+            (true, Some(lufs), false) => format!("Vocal EQ + {lufs:.0} LUFS"),
+            (true, None, true) => format!("Vocal Enhance + {:.0} dB peak", self.audio_peak_db),
+            (false, _, true) => format!("{:.0} dB peak leveling", self.audio_peak_db),
+            (true, None, false) => "Vocal Enhance".into(),
+            (false, _, false) => "Unchanged".into(),
+        };
+        let captions = if self.generate_subtitles { self.subtitle_summary.clone() } else { "Off".into() };
+        let aspect = if self.auto_reframe {
+            let mode_lbl = match self.reframe_mode.as_str() {
+                "smartGameplayCenter" => "Smart Gameplay Center",
+                "speakerFaceFollow" => "Speaker / Face Follow",
+                "streamSplitCamTopGameBottom" => "Stream Split 35/65",
+                other => other,
+            };
+            format!("{} ({mode_lbl})", self.aspect_ratio)
+        } else {
+            format!("{} (native)", self.aspect_ratio)
+        };
+        vec![
+            ("Cut Cadence".into(), cut),
+            ("Zoom Rule".into(), zoom),
+            ("Audio Target".into(), audio),
+            ("Caption Style".into(), captions),
+            ("Aspect Ratio".into(), aspect),
+        ]
+    }
+}
+
+/// Built-in deterministic Orpheus Editing Skill Recipes.
+pub fn builtin_skill_recipes() -> Vec<EditingSkillRecipe> {
+    vec![
+        EditingSkillRecipe {
+            id: "dynamic-talking-head".into(),
+            name: "Dynamic Talking Head".into(),
+            tagline: "Editor V1 Style".into(),
+            is_custom: false,
+            source_path: None,
+            remove_pauses: true,
+            silence_threshold_db: -38.0,
+            min_pause_ms: 350.0,
+            pause_padding_ms: 70.0,
+            zoom_punch_scale: Some(106.0),
+            zoom_punch_interval_sec: Some(7.0),
+            enhance_audio: true,
+            audio_normalize: true,
+            audio_target_lufs: Some(-14.0),
+            audio_peak_db: -3.0,
+            generate_subtitles: true,
+            subtitle_style: "tiktok".into(),
+            subtitle_summary: "High-contrast centered kinetic".into(),
+            aspect_ratio: "16:9".into(),
+            auto_reframe: false,
+            reframe_mode: "speakerFaceFollow".into(),
+            reframe_split_screen: false,
+        },
+        EditingSkillRecipe {
+            id: "gaming-highlight-9x16".into(),
+            name: "Gaming Highlight 9:16".into(),
+            tagline: "Shorts / TikTok".into(),
+            is_custom: false,
+            source_path: None,
+            remove_pauses: true,
+            silence_threshold_db: -34.0,
+            min_pause_ms: 400.0,
+            pause_padding_ms: 60.0,
+            zoom_punch_scale: None,
+            zoom_punch_interval_sec: None,
+            enhance_audio: false,
+            audio_normalize: true,
+            audio_target_lufs: None,
+            audio_peak_db: -3.0,
+            generate_subtitles: true,
+            subtitle_style: "reels".into(),
+            subtitle_summary: "Bold gaming (safe lower-mid)".into(),
+            aspect_ratio: "9:16".into(),
+            auto_reframe: true,
+            reframe_mode: "smartGameplayCenter".into(),
+            reframe_split_screen: false,
+        },
+        EditingSkillRecipe {
+            id: "clean-podcast".into(),
+            name: "Clean Podcast / Commentary".into(),
+            tagline: "Natural breath pacing".into(),
+            is_custom: false,
+            source_path: None,
+            remove_pauses: true,
+            silence_threshold_db: -40.0,
+            min_pause_ms: 650.0,
+            pause_padding_ms: 120.0,
+            zoom_punch_scale: None,
+            zoom_punch_interval_sec: None,
+            enhance_audio: true,
+            audio_normalize: true,
+            audio_target_lufs: Some(-16.0),
+            audio_peak_db: -3.0,
+            generate_subtitles: true,
+            subtitle_style: "sentences".into(),
+            subtitle_summary: "Clean lower-third subtitles".into(),
+            aspect_ratio: "16:9".into(),
+            auto_reframe: false,
+            reframe_mode: "speakerFaceFollow".into(),
+            reframe_split_screen: false,
+        },
+        EditingSkillRecipe {
+            id: "fast-tutorial".into(),
+            name: "Fast Tutorial / Screen-Share".into(),
+            tagline: "Tight pauses + 108% focus".into(),
+            is_custom: false,
+            source_path: None,
+            remove_pauses: true,
+            silence_threshold_db: -38.0,
+            min_pause_ms: 400.0,
+            pause_padding_ms: 80.0,
+            zoom_punch_scale: Some(108.0),
+            zoom_punch_interval_sec: Some(12.0),
+            enhance_audio: true,
+            audio_normalize: true,
+            audio_target_lufs: Some(-16.0),
+            audio_peak_db: -3.0,
+            generate_subtitles: true,
+            subtitle_style: "sentences".into(),
+            subtitle_summary: "Clean readable subtitles".into(),
+            aspect_ratio: "16:9".into(),
+            auto_reframe: false,
+            reframe_mode: "smartGameplayCenter".into(),
+            reframe_split_screen: false,
+        },
+    ]
+}
+
+/// Default directory for user-defined `.json` and `.md` editing skill recipes (`%AppData%\Orpheus\skills\`).
+pub fn skills_dir() -> Option<std::path::PathBuf> {
+    crate::autosave::default_data_dir().map(|d| d.join("skills"))
+}
+
+const SKILLS_README_TEMPLATE: &str = r#"# Orpheus Custom Editing Skill Recipes
+
+Drop `.json` or `.md` recipe files into this folder, then click **Reload Skills** in the Orpheus All-In-One panel.
+
+## Example JSON Recipe (`my_short_form.json`)
+
+```json
+{
+  "id": "my-short-form",
+  "name": "My Short Form",
+  "tagline": "Custom 9:16 punchy edit",
+  "removePauses": true,
+  "silenceThresholdDb": -36.0,
+  "minPauseMs": 350.0,
+  "pausePaddingMs": 70.0,
+  "zoomPunchScale": 106.0,
+  "zoomPunchIntervalSec": 8.0,
+  "enhanceAudio": true,
+  "audioNormalize": true,
+  "audioTargetLufs": -14.0,
+  "audioPeakDb": -3.0,
+  "generateSubtitles": true,
+  "subtitleStyle": "tiktok",
+  "subtitleSummary": "High-contrast kinetic",
+  "aspectRatio": "9:16",
+  "autoReframe": true,
+  "reframeMode": "smartGameplayCenter",
+  "reframeSplitScreen": false
+}
+```
+
+## Example Markdown Recipe (`my_vlog.md`)
+
+```markdown
+---
+name: Fast Vlog Cut
+tagline: Punchy 16:9 vlog
+remove_pauses: true
+silence_threshold_db: -37
+min_pause_ms: 380
+zoom_punch_scale: 105
+zoom_punch_interval_sec: 9
+enhance_audio: true
+audio_normalize: true
+audio_target_lufs: -14
+audio_peak_db: -3
+generate_subtitles: true
+subtitle_style: sentences
+aspect_ratio: 16:9
+auto_reframe: false
+---
+```
+"#;
+
+/// Create `dir` and write an example `README.md` template if absent.
+pub fn ensure_skills_dir_with_template(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let readme = dir.join("README.md");
+    if !readme.exists() {
+        std::fs::write(readme, SKILLS_README_TEMPLATE)?;
+    }
+    Ok(())
+}
+
+fn parse_bool_val(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" | "on" => Some(true),
+        "false" | "no" | "0" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parse a custom Markdown skill recipe (YAML frontmatter `--- ... ---` or `key: value` lines).
+pub fn parse_markdown_skill_recipe(stem: &str, raw: &str) -> Option<EditingSkillRecipe> {
+    let mut recipe = EditingSkillRecipe {
+        id: stem.to_ascii_lowercase().replace(' ', "-"),
+        name: stem.replace(['_', '-'], " "),
+        tagline: "Custom Markdown Skill".into(),
+        is_custom: true,
+        source_path: None,
+        remove_pauses: false,
+        silence_threshold_db: -38.0,
+        min_pause_ms: 400.0,
+        pause_padding_ms: 80.0,
+        zoom_punch_scale: None,
+        zoom_punch_interval_sec: None,
+        enhance_audio: false,
+        audio_normalize: false,
+        audio_target_lufs: None,
+        audio_peak_db: -3.0,
+        generate_subtitles: false,
+        subtitle_style: "sentences".into(),
+        subtitle_summary: String::new(),
+        aspect_ratio: "16:9".into(),
+        auto_reframe: false,
+        reframe_mode: "smartGameplayCenter".into(),
+        reframe_split_screen: false,
+    };
+    let mut found_any_field = false;
+    for line in raw.lines().take(200) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "---" || trimmed.starts_with('#') || trimmed.starts_with("```") {
+            continue;
+        }
+        let Some((raw_k, raw_v)) = trimmed.split_once(':') else { continue };
+        let key: String = raw_k.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let val = raw_v.trim().trim_matches('"').trim_matches('\'');
+        if val.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "id" => recipe.id = val.to_string(),
+            "name" | "title" => recipe.name = val.to_string(),
+            "tagline" | "description" => recipe.tagline = val.to_string(),
+            "remove_pauses" | "removepauses" | "remove_silences" => {
+                if let Some(b) = parse_bool_val(val) {
+                    recipe.remove_pauses = b;
+                }
+            }
+            "silence_threshold_db" | "silencethresholddb" | "threshold_db" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.silence_threshold_db = v;
+                }
+            }
+            "min_pause_ms" | "minpausems" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.min_pause_ms = v;
+                }
+            }
+            "pause_padding_ms" | "pausepaddingms" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.pause_padding_ms = v;
+                }
+            }
+            "zoom_punch_scale" | "zoompunchscale" | "zoom_scale" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.zoom_punch_scale = Some(v);
+                }
+            }
+            "zoom_punch_interval_sec" | "zoompunchintervalsec" | "zoom_interval_sec" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.zoom_punch_interval_sec = Some(v);
+                }
+            }
+            "enhance_audio" | "enhanceaudio" => {
+                if let Some(b) = parse_bool_val(val) {
+                    recipe.enhance_audio = b;
+                }
+            }
+            "audio_normalize" | "audionormalize" => {
+                if let Some(b) = parse_bool_val(val) {
+                    recipe.audio_normalize = b;
+                }
+            }
+            "audio_target_lufs" | "audiotargetlufs" | "lufs" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.audio_target_lufs = Some(v);
+                }
+            }
+            "audio_peak_db" | "audiopeakdb" => {
+                if let Ok(v) = val.parse::<f64>() {
+                    recipe.audio_peak_db = v;
+                }
+            }
+            "generate_subtitles" | "generatesubtitles" | "subtitles" => {
+                if let Some(b) = parse_bool_val(val) {
+                    recipe.generate_subtitles = b;
+                }
+            }
+            "subtitle_style" | "subtitlestyle" => recipe.subtitle_style = val.to_string(),
+            "subtitle_summary" | "subtitlesummary" => recipe.subtitle_summary = val.to_string(),
+            "aspect_ratio" | "aspectratio" | "aspect" => recipe.aspect_ratio = val.to_string(),
+            "auto_reframe" | "autoreframe" => {
+                if let Some(b) = parse_bool_val(val) {
+                    recipe.auto_reframe = b;
+                }
+            }
+            "reframe_mode" | "reframemode" => recipe.reframe_mode = val.to_string(),
+            "reframe_split_screen" | "reframesplitscreen" => {
+                if let Some(b) = parse_bool_val(val) {
+                    recipe.reframe_split_screen = b;
+                }
+            }
+            _ => continue,
+        }
+        found_any_field = true;
+    }
+    if !found_any_field || recipe.name.trim().is_empty() {
+        return None;
+    }
+    Some(recipe.sanitized())
+}
+
+/// Load custom `.json` and `.md` editing skill recipes from `dir` (skipping `README.md`).
+pub fn load_custom_recipes_from_dir(dir: &std::path::Path) -> Vec<EditingSkillRecipe> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    paths.sort();
+
+    let mut out = Vec::new();
+    for path in paths.into_iter().take(MAX_CUSTOM_SKILL_FILES) {
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_SKILL_BYTES {
+            continue;
+        }
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname.eq_ignore_ascii_case("README.md") {
+            continue;
+        }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("custom-skill");
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let parsed = match ext.as_str() {
+            "json" => serde_json::from_str::<EditingSkillRecipe>(&raw).ok().map(EditingSkillRecipe::sanitized),
+            "md" => parse_markdown_skill_recipe(stem, &raw),
+            _ => None,
+        };
+        if let Some(mut r) = parsed {
+            if r.id.is_empty() {
+                r.id = stem.to_ascii_lowercase().replace(' ', "-");
+            }
+            if r.name.is_empty() {
+                r.name = stem.to_string();
+            }
+            r.is_custom = true;
+            r.source_path = Some(path.to_string_lossy().into_owned());
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Load all built-in recipes plus any custom recipes in `%AppData%\Orpheus\skills\`,
+/// auto-creating the skills folder and `README.md` template on first access.
+pub fn load_all_skill_recipes() -> Vec<EditingSkillRecipe> {
+    let mut all = builtin_skill_recipes();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = skills_dir() {
+        let _ = ensure_skills_dir_with_template(&dir);
+        let existing_ids: std::collections::HashSet<String> = all.iter().map(|r| r.id.clone()).collect();
+        for mut custom in load_custom_recipes_from_dir(&dir) {
+            if existing_ids.contains(&custom.id) {
+                custom.id = format!("custom-{}", custom.id);
+            }
+            all.push(custom);
+        }
+    }
+    all
+}
+
+/// Find a skill recipe by `id` among built-in and custom `%AppData%\Orpheus\skills\` recipes.
+pub fn find_skill_recipe(id: &str) -> Option<EditingSkillRecipe> {
+    load_all_skill_recipes().into_iter().find(|r| r.id.eq_ignore_ascii_case(id.trim()))
+}
+
+/// Structured multi-step timeline execution plan derived from a natural-language prompt
+/// and/or a deterministic [`EditingSkillRecipe`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AllInOnePlan {
     pub prompt_summary: String,
+    #[serde(default)]
+    pub recipe_id: Option<String>,
+    #[serde(default)]
+    pub recipe_name: Option<String>,
     pub run_subtitles: bool,
     pub subtitle_language: Option<String>,
+    #[serde(default)]
+    pub subtitle_style: Option<String>,
     pub run_text_overlay: bool,
     pub text_overlay_content: Option<String>,
     pub run_remove_pauses: bool,
+    #[serde(default)]
+    pub silence_threshold_db: Option<f64>,
+    #[serde(default)]
+    pub min_pause_ms: Option<f64>,
+    #[serde(default)]
+    pub pause_padding_ms: Option<f64>,
     pub run_split_at_playhead: bool,
     pub speed_percent: Option<f64>,
     pub transition_effect: Option<String>,
@@ -45,11 +569,21 @@ pub struct AllInOnePlan {
     pub apply_blur: bool,
     pub apply_color_grade: bool,
     pub zoom_scale: Option<f64>,
+    #[serde(default)]
+    pub zoom_punch_scale: Option<f64>,
+    #[serde(default)]
+    pub zoom_punch_interval_sec: Option<f64>,
     pub audio_mute: bool,
     pub audio_normalize: bool,
+    #[serde(default)]
+    pub audio_peak_db: Option<f64>,
+    #[serde(default)]
+    pub audio_target_lufs: Option<f64>,
     pub audio_gain_db: Option<f64>,
     pub run_audio_enhance: bool,
     pub run_auto_reframe: bool,
+    #[serde(default)]
+    pub reframe_mode: Option<String>,
     pub reframe_split_screen: bool,
     pub run_bg_removal: bool,
     pub run_viral_clips: bool,
@@ -321,11 +855,17 @@ pub fn plan_from_prompt(prompt: &str, _attachment_count: usize) -> AllInOnePlan 
 
     AllInOnePlan {
         prompt_summary: trimmed.chars().take(120).collect(),
+        recipe_id: None,
+        recipe_name: None,
         run_subtitles,
         subtitle_language,
+        subtitle_style: None,
         run_text_overlay,
         text_overlay_content,
         run_remove_pauses,
+        silence_threshold_db: None,
+        min_pause_ms: None,
+        pause_padding_ms: None,
         run_split_at_playhead,
         speed_percent,
         transition_effect,
@@ -333,11 +873,16 @@ pub fn plan_from_prompt(prompt: &str, _attachment_count: usize) -> AllInOnePlan 
         apply_blur,
         apply_color_grade,
         zoom_scale,
+        zoom_punch_scale: None,
+        zoom_punch_interval_sec: None,
         audio_mute,
         audio_normalize,
+        audio_peak_db: None,
+        audio_target_lufs: None,
         audio_gain_db,
         run_audio_enhance,
         run_auto_reframe,
+        reframe_mode: None,
         reframe_split_screen,
         run_bg_removal,
         run_viral_clips,
@@ -345,6 +890,60 @@ pub fn plan_from_prompt(prompt: &str, _attachment_count: usize) -> AllInOnePlan 
         run_vod_chapters,
         used_ollama: false,
     }
+}
+
+/// Build a deterministic [`AllInOnePlan`] from an optional [`EditingSkillRecipe`] merged with
+/// optional natural-language prompt overrides.
+pub fn plan_from_recipe_and_prompt(recipe: Option<&EditingSkillRecipe>, prompt: &str, attachment_count: usize) -> AllInOnePlan {
+    let prompt_plan = plan_from_prompt(prompt, attachment_count);
+    let Some(r) = recipe else {
+        return prompt_plan;
+    };
+    let mut plan = AllInOnePlan {
+        prompt_summary: if prompt_plan.prompt_summary.is_empty() {
+            format!("Skill: {}", r.name)
+        } else {
+            format!("Skill: {} + {}", r.name, prompt_plan.prompt_summary)
+        },
+        recipe_id: Some(r.id.clone()),
+        recipe_name: Some(r.name.clone()),
+        run_subtitles: r.generate_subtitles || prompt_plan.run_subtitles,
+        subtitle_language: prompt_plan.subtitle_language,
+        subtitle_style: if r.generate_subtitles { Some(r.subtitle_style.clone()) } else { None },
+        run_text_overlay: prompt_plan.run_text_overlay,
+        text_overlay_content: prompt_plan.text_overlay_content,
+        run_remove_pauses: r.remove_pauses || prompt_plan.run_remove_pauses,
+        silence_threshold_db: r.remove_pauses.then_some(r.silence_threshold_db),
+        min_pause_ms: r.remove_pauses.then_some(r.min_pause_ms),
+        pause_padding_ms: r.remove_pauses.then_some(r.pause_padding_ms),
+        run_split_at_playhead: prompt_plan.run_split_at_playhead,
+        speed_percent: prompt_plan.speed_percent,
+        transition_effect: prompt_plan.transition_effect,
+        apply_bw: prompt_plan.apply_bw,
+        apply_blur: prompt_plan.apply_blur,
+        apply_color_grade: prompt_plan.apply_color_grade,
+        zoom_scale: prompt_plan.zoom_scale,
+        zoom_punch_scale: r.zoom_punch_scale,
+        zoom_punch_interval_sec: r.zoom_punch_interval_sec,
+        audio_mute: prompt_plan.audio_mute,
+        audio_normalize: r.audio_normalize || prompt_plan.audio_normalize,
+        audio_peak_db: r.audio_normalize.then_some(r.audio_peak_db),
+        audio_target_lufs: r.audio_target_lufs,
+        audio_gain_db: prompt_plan.audio_gain_db,
+        run_audio_enhance: r.enhance_audio || prompt_plan.run_audio_enhance,
+        run_auto_reframe: r.auto_reframe || prompt_plan.run_auto_reframe,
+        reframe_mode: if r.auto_reframe { Some(r.reframe_mode.clone()) } else { None },
+        reframe_split_screen: r.reframe_split_screen || prompt_plan.reframe_split_screen,
+        run_bg_removal: prompt_plan.run_bg_removal,
+        run_viral_clips: prompt_plan.run_viral_clips,
+        run_smart_triggers: prompt_plan.run_smart_triggers,
+        run_vod_chapters: prompt_plan.run_vod_chapters,
+        used_ollama: false,
+    };
+    if prompt_plan.reframe_split_screen {
+        plan.reframe_mode = Some("streamSplitCamTopGameBottom".into());
+    }
+    plan
 }
 
 fn try_plan_with_ollama(endpoint: &str, prompt: &str, base: &mut AllInOnePlan) -> bool {
@@ -475,6 +1074,87 @@ fn target_all_clips(s: &Session, sid: ItemId) -> Vec<ClipId> {
         .collect()
 }
 
+fn build_remove_pauses_params(plan: &AllInOnePlan, async_mode: bool) -> Value {
+    let mut params = if async_mode { json!({"async": true}) } else { json!({"wait": true}) };
+    if let Some(db) = plan.silence_threshold_db {
+        params["thresholdDb"] = json!(db);
+    }
+    if let Some(ms) = plan.min_pause_ms {
+        params["minPauseMs"] = json!(ms);
+    }
+    if let Some(pad) = plan.pause_padding_ms {
+        params["paddingMs"] = json!(pad);
+    }
+    params
+}
+
+fn build_auto_reframe_params(plan: &AllInOnePlan, wait: bool) -> Value {
+    let mut params = json!({
+        "aspect": "9:16",
+        "resizeSequence": true,
+        "splitScreen": plan.reframe_split_screen,
+        "wait": wait
+    });
+    if let Some(ref mode) = plan.reframe_mode {
+        params["mode"] = json!(mode);
+    }
+    if plan.reframe_split_screen {
+        params["facecamPlacement"] = json!("bottom");
+        params["facecamRegion"] = json!("auto");
+    }
+    params
+}
+
+fn apply_zoom_punch_keyframes(s: &mut Session, sid: ItemId, vclips: &[ClipId], punch_scale: f64, interval_sec: f64, steps_applied: &mut Vec<String>) {
+    if !punch_scale.is_finite() || punch_scale <= 100.0 || !interval_sec.is_finite() || interval_sec < 2.0 || vclips.is_empty() {
+        return;
+    }
+    let clip_spans: Vec<(ClipId, Tick, Tick)> = s
+        .project
+        .sequence(sid)
+        .map(|q| {
+            vclips
+                .iter()
+                .filter_map(|&cid| q.find_item(cid).map(|(_, it)| (cid, it.start, it.end())))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut total_kfs = 0usize;
+    let mut clips_hit = 0usize;
+    let hold_sec = (interval_sec * 0.45).clamp(1.0, 4.0);
+    for (cid, start, end) in clip_spans {
+        let start_s = start.seconds();
+        let end_s = end.seconds();
+        if end_s - start_s < 1.0 {
+            continue;
+        }
+        let mut t = start_s;
+        let mut punched = false;
+        let mut clip_kfs = 0usize;
+        while t < end_s - 0.15 && clip_kfs < 120 {
+            let val = if punched { punch_scale } else { 100.0 };
+            let tk = Tick::from_seconds_f64(t);
+            if s.execute("effects.setParam", json!({"clip": cid.0, "effect": "motion", "param": "scale", "value": val, "time": tk.0, "keyframe": true})).is_ok() {
+                clip_kfs += 1;
+            }
+            if punched {
+                t += hold_sec;
+            } else {
+                t += (interval_sec - hold_sec).max(1.0);
+            }
+            punched = !punched;
+        }
+        if clip_kfs > 0 {
+            clips_hit += 1;
+            total_kfs += clip_kfs;
+        }
+    }
+    if total_kfs > 0 {
+        steps_applied.push(format!("Added {total_kfs} rhythmic {punch_scale:.0}% zoom-punch keyframe(s) (every {interval_sec:.0}s) on {clips_hit} clip(s)"));
+    }
+}
+
 fn apply_timing_and_audio_steps(s: &mut Session, sid: ItemId, plan: &AllInOnePlan, steps_applied: &mut Vec<String>) {
     // 2. Cuts, splits, and speed.
     if plan.run_split_at_playhead {
@@ -498,7 +1178,7 @@ fn apply_timing_and_audio_steps(s: &mut Session, sid: ItemId, plan: &AllInOnePla
     }
 
     if plan.run_remove_pauses {
-        match s.execute("ai.removePauses", json!({"wait": true})) {
+        match s.execute("ai.removePauses", build_remove_pauses_params(plan, false)) {
             Ok(_) => steps_applied.push("Removed silences".into()),
             Err(e) => steps_applied.push(format!("Remove silences skipped: {e}")),
         }
@@ -528,8 +1208,13 @@ fn apply_timing_and_audio_steps(s: &mut Session, sid: ItemId, plan: &AllInOnePla
 
     if plan.audio_normalize {
         let aclips: Vec<u64> = target_audio_clips(s, sid).into_iter().map(|c| c.0).collect();
-        if !aclips.is_empty() && s.execute("clip.audioGain", json!({"clips": aclips, "mode": "normalizeAll", "db": -3.0})).is_ok() {
-            steps_applied.push("Normalized audio peaks to -3 dB".into());
+        let peak_db = plan.audio_peak_db.unwrap_or(-3.0);
+        if !aclips.is_empty() && s.execute("clip.audioGain", json!({"clips": aclips, "mode": "normalizeAll", "db": peak_db})).is_ok() {
+            let lbl = match plan.audio_target_lufs {
+                Some(lufs) => format!("Normalized audio ({lufs:.0} LUFS / {peak_db:.0} dB peak)"),
+                None => format!("Normalized audio peaks to {peak_db:.0} dB"),
+            };
+            steps_applied.push(lbl);
         }
     }
 
@@ -547,16 +1232,7 @@ fn apply_ai_and_subtitle_steps(s: &mut Session, plan: &AllInOnePlan, steps_appli
     // and text overlays (step 8) so any Game Stream ` (FaceCam)` split clip already exists on
     // the sequence when `generate_subtitles` runs `detect_game_stream_split_y` (`split_y = 0.55`).
     if plan.run_auto_reframe {
-        let mut params = json!({
-            "aspect": "9:16",
-            "resizeSequence": true,
-            "splitScreen": plan.reframe_split_screen,
-            "wait": true
-        });
-        if plan.reframe_split_screen {
-            params["facecamPlacement"] = json!("bottom");
-            params["facecamRegion"] = json!("auto");
-        }
+        let params = build_auto_reframe_params(plan, true);
         if s.execute("ai.autoReframe", params).is_ok() {
             steps_applied.push(if plan.reframe_split_screen { "Gaming Split-Screen (9:16)" } else { "AI Auto-Reframe (9:16)" }.into());
         }
@@ -572,6 +1248,9 @@ fn apply_ai_and_subtitle_steps(s: &mut Session, plan: &AllInOnePlan, steps_appli
         let mut params = json!({"wait": true});
         if let Some(lang) = &plan.subtitle_language {
             params["language"] = json!(lang);
+        }
+        if let Some(style) = &plan.subtitle_style {
+            params["style"] = json!(style);
         }
         match s.execute("ai.generateSubtitles", params) {
             Ok(_) => steps_applied.push(match &plan.subtitle_language {
@@ -648,6 +1327,8 @@ fn apply_visual_and_text_steps(s: &mut Session, sid: ItemId, plan: &AllInOnePlan
         if zoomed > 0 {
             steps_applied.push(format!("Set zoom scale to {scale:.0}% on {zoomed} clip(s)"));
         }
+    } else if let (Some(punch_scale), Some(interval_sec)) = (plan.zoom_punch_scale, plan.zoom_punch_interval_sec) {
+        apply_zoom_punch_keyframes(s, sid, &vclips, punch_scale, interval_sec, steps_applied);
     }
 
     // 8. Native text / title overlay on the timeline (after autoReframe so Game Stream split is respected).
@@ -796,6 +1477,9 @@ fn step_subtitles(s: &mut Session, pj: &mut PendingAllInOneJob, plan: &AllInOneP
     let mut params = json!({"wait": false, "model": model_id});
     if let Some(lang) = &plan.subtitle_language {
         params["language"] = json!(lang);
+    }
+    if let Some(style) = &plan.subtitle_style {
+        params["style"] = json!(style);
     }
     let ok_label = match &plan.subtitle_language {
         Some(lang) => format!("Generated AI Subtitles ({lang})"),
@@ -1054,8 +1738,13 @@ fn apply_audio_instant_ops(s: &mut Session, sid: ItemId, plan: &AllInOnePlan, st
     }
     if plan.audio_normalize {
         let aclips: Vec<u64> = target_audio_clips(s, sid).into_iter().map(|c| c.0).collect();
-        if !aclips.is_empty() && s.execute("clip.audioGain", json!({"clips": aclips, "mode": "normalizeAll", "db": -3.0})).is_ok() {
-            steps_applied.push("Normalized audio peaks to -3 dB".into());
+        let peak_db = plan.audio_peak_db.unwrap_or(-3.0);
+        if !aclips.is_empty() && s.execute("clip.audioGain", json!({"clips": aclips, "mode": "normalizeAll", "db": peak_db})).is_ok() {
+            let lbl = match plan.audio_target_lufs {
+                Some(lufs) => format!("Normalized audio ({lufs:.0} LUFS / {peak_db:.0} dB peak)"),
+                None => format!("Normalized audio peaks to {peak_db:.0} dB"),
+            };
+            steps_applied.push(lbl);
         }
     }
     if let Some(db) = plan.audio_gain_db {
@@ -1125,7 +1814,7 @@ fn advance_pipeline_step(s: &mut Session, pj: &mut PendingAllInOneJob) {
             PipelineStage::RemovePauses => {
                 pj.stage = PipelineStage::AudioOps;
                 if plan.run_remove_pauses {
-                    match s.execute("ai.removePauses", json!({"async": true})) {
+                    match s.execute("ai.removePauses", build_remove_pauses_params(&plan, true)) {
                         Ok(v) => {
                             if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
                                 pj.waiting_on_job = Some(child_id);
@@ -1159,16 +1848,7 @@ fn advance_pipeline_step(s: &mut Session, pj: &mut PendingAllInOneJob) {
             PipelineStage::AutoReframe => {
                 pj.stage = PipelineStage::BgRemoval;
                 if plan.run_auto_reframe {
-                    let mut params = json!({
-                        "aspect": "9:16",
-                        "resizeSequence": true,
-                        "splitScreen": plan.reframe_split_screen,
-                        "wait": false
-                    });
-                    if plan.reframe_split_screen {
-                        params["facecamPlacement"] = json!("bottom");
-                        params["facecamRegion"] = json!("auto");
-                    }
+                    let params = build_auto_reframe_params(&plan, false);
                     let label = if plan.reframe_split_screen { "Gaming Split-Screen (9:16)" } else { "AI Auto-Reframe (9:16)" };
                     if let Ok(v) = s.execute("ai.autoReframe", params) {
                         if let Some(child_id) = v.get("job").and_then(Value::as_u64) {
@@ -1349,9 +2029,11 @@ fn all_in_one_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).take(MAX_ATTACHMENTS).collect())
         .unwrap_or_default();
+    let inline_recipe: Option<EditingSkillRecipe> = p.get("recipe").and_then(|v| serde_json::from_value::<EditingSkillRecipe>(v.clone()).ok()).map(EditingSkillRecipe::sanitized);
+    let recipe = inline_recipe.or_else(|| str_p(p, "recipeId").and_then(find_skill_recipe));
 
-    if prompt.is_empty() && attachment_paths.is_empty() {
-        return Err(bad(cmd, "Enter a prompt or attach local files first"));
+    if prompt.is_empty() && attachment_paths.is_empty() && recipe.is_none() {
+        return Err(bad(cmd, "Select an Editing Skill Recipe, enter a prompt, or attach local files first"));
     }
 
     let ollama_url = str_p(p, "ollamaUrl").unwrap_or("").to_string();
@@ -1361,7 +2043,10 @@ fn all_in_one_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let id = next_job_id(s);
     let prog = Arc::new(Progress::default());
     prog.total.store(100, Ordering::Relaxed);
-    *lock(&prog.status) = "Planning Orpheus All-In-One…".into();
+    *lock(&prog.status) = match &recipe {
+        Some(r) => format!("Applying Skill Recipe: {}…", r.name),
+        None => "Planning Orpheus All-In-One…".into(),
+    };
     let result: Arc<Mutex<Option<std::result::Result<Report, String>>>> = Arc::default();
     s.jobs.push(Job { id, label: "Orpheus All-In-One".into(), progress: prog.clone(), result: result.clone() });
 
@@ -1400,8 +2085,8 @@ fn all_in_one_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let run = move || {
         let outcome = (|| -> std::result::Result<PreparedAllInOneOutput, String> {
             check_cancelled(Some(&prog_bg))?;
-            let mut plan = plan_from_prompt(&prompt, attachment_paths.len());
-            if !ollama_url.trim().is_empty() {
+            let mut plan = plan_from_recipe_and_prompt(recipe.as_ref(), &prompt, attachment_paths.len());
+            if !prompt.is_empty() && !ollama_url.trim().is_empty() {
                 *lock(&prog_bg.status) = "Consulting local Ollama planner…".into();
                 let _ = try_plan_with_ollama(&ollama_url, &prompt, &mut plan);
             }
@@ -1966,5 +2651,117 @@ mod tests {
             s2.project.sequence(seq_id).unwrap().markers.iter().any(|m| m.kind == MarkerKind::Chapter),
             "resumed VOD chapterizer must create chapter markers"
         );
+    }
+
+    #[test]
+    fn editing_skill_recipes_map_deterministically_and_load_custom_skills() {
+        let builtins = builtin_skill_recipes();
+        assert_eq!(builtins.len(), 4);
+
+        // 1. Dynamic Talking Head (Editor V1 Style)
+        let talking = builtins.iter().find(|r| r.id == "dynamic-talking-head").unwrap();
+        let p_talk = plan_from_recipe_and_prompt(Some(talking), "", 0);
+        assert!(p_talk.run_remove_pauses);
+        assert_eq!(p_talk.silence_threshold_db, Some(-38.0));
+        assert_eq!(p_talk.min_pause_ms, Some(350.0));
+        assert_eq!(p_talk.zoom_punch_scale, Some(106.0));
+        assert_eq!(p_talk.zoom_punch_interval_sec, Some(7.0));
+        assert!(p_talk.run_audio_enhance && p_talk.audio_normalize);
+        assert_eq!(p_talk.audio_target_lufs, Some(-14.0));
+        assert_eq!(p_talk.audio_peak_db, Some(-3.0));
+        assert!(p_talk.run_subtitles);
+        assert_eq!(p_talk.subtitle_style.as_deref(), Some("tiktok"));
+        assert!(!p_talk.run_auto_reframe);
+
+        // 2. Gaming Highlight 9:16 (Shorts / TikTok)
+        let gaming = builtins.iter().find(|r| r.id == "gaming-highlight-9x16").unwrap();
+        let p_game = plan_from_recipe_and_prompt(Some(gaming), "add title \"Clutch\"", 0);
+        assert!(p_game.run_remove_pauses);
+        assert_eq!(p_game.silence_threshold_db, Some(-34.0));
+        assert_eq!(p_game.min_pause_ms, Some(400.0));
+        assert!(p_game.run_auto_reframe);
+        assert_eq!(p_game.reframe_mode.as_deref(), Some("smartGameplayCenter"));
+        assert_eq!(p_game.subtitle_style.as_deref(), Some("reels"));
+        assert_eq!(p_game.audio_peak_db, Some(-3.0));
+        assert!(p_game.run_text_overlay);
+        assert_eq!(p_game.text_overlay_content.as_deref(), Some("Clutch"));
+
+        // 3. Clean Podcast / Commentary (zero zoom keyframes)
+        let podcast = builtins.iter().find(|r| r.id == "clean-podcast").unwrap();
+        let p_pod = plan_from_recipe_and_prompt(Some(podcast), "", 0);
+        assert_eq!(p_pod.min_pause_ms, Some(650.0));
+        assert_eq!(p_pod.audio_target_lufs, Some(-16.0));
+        assert_eq!(p_pod.zoom_punch_scale, None);
+        assert_eq!(p_pod.subtitle_style.as_deref(), Some("sentences"));
+
+        // 4. Fast Tutorial / Screen-Share (108% every 12s)
+        let tutorial = builtins.iter().find(|r| r.id == "fast-tutorial").unwrap();
+        let p_tut = plan_from_recipe_and_prompt(Some(tutorial), "", 0);
+        assert_eq!(p_tut.min_pause_ms, Some(400.0));
+        assert_eq!(p_tut.zoom_punch_scale, Some(108.0));
+        assert_eq!(p_tut.zoom_punch_interval_sec, Some(12.0));
+        assert_eq!(p_tut.audio_target_lufs, Some(-16.0));
+
+        // 5. Rhythmic zoom-punch keyframes execute on a real timeline for Dynamic Talking Head,
+        //    and produce 0 keyframes for Clean Podcast.
+        let mut s_talk = make_session_with_demo();
+        let seq_id = s_talk.state.active_sequence.unwrap();
+        let mut talk_no_sub = talking.clone();
+        talk_no_sub.generate_subtitles = false;
+        talk_no_sub.remove_pauses = false;
+        talk_no_sub.enhance_audio = false;
+        s_talk.execute("ai.allInOne", json!({"recipe": talk_no_sub, "wait": true})).unwrap();
+        let clip_kfs: usize = s_talk
+            .project
+            .sequence(seq_id)
+            .unwrap()
+            .video_tracks
+            .iter()
+            .flat_map(|tr| tr.items.iter())
+            .filter_map(|it| it.effect("motion").and_then(|e| e.params.get("scale")).map(|p| p.keyframes.len()))
+            .sum();
+        assert!(clip_kfs >= 2, "expected rhythmic 106% zoom-punch keyframes on demo sequence, got {clip_kfs}");
+
+        let mut s_pod = make_session_with_demo();
+        let seq_id2 = s_pod.state.active_sequence.unwrap();
+        let mut pod_no_sub = podcast.clone();
+        pod_no_sub.generate_subtitles = false;
+        pod_no_sub.remove_pauses = false;
+        pod_no_sub.enhance_audio = false;
+        s_pod.execute("ai.allInOne", json!({"recipe": pod_no_sub, "wait": true})).unwrap();
+        let pod_kfs: usize = s_pod
+            .project
+            .sequence(seq_id2)
+            .unwrap()
+            .video_tracks
+            .iter()
+            .flat_map(|tr| tr.items.iter())
+            .filter_map(|it| it.effect("motion").and_then(|e| e.params.get("scale")).map(|p| p.keyframes.len()))
+            .sum();
+        assert_eq!(pod_kfs, 0, "Clean Podcast must place 0 zoom keyframes");
+
+        // 6. Custom skills directory auto-creates README.md and loads both .json and .md recipes cleanly.
+        let tmp = tempfile::tempdir().unwrap();
+        let skills_path = tmp.path().join("skills");
+        ensure_skills_dir_with_template(&skills_path).unwrap();
+        assert!(skills_path.join("README.md").is_file());
+
+        std::fs::write(
+            skills_path.join("my_custom.json"),
+            r#"{"id":"my-custom","name":"My Custom Edit","removePauses":true,"silenceThresholdDb":-35.0,"minPauseMs":320.0,"zoomPunchScale":110.0,"zoomPunchIntervalSec":6.0,"audioNormalize":true,"audioPeakDb":-2.0,"generateSubtitles":true,"subtitleStyle":"tiktok","aspectRatio":"9:16","autoReframe":true,"reframeMode":"smartGameplayCenter"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            skills_path.join("vlog_skill.md"),
+            "---\nname: Fast Vlog\ntagline: Custom MD\nremove_pauses: true\nsilence_threshold_db: -37\nmin_pause_ms: 360\nzoom_punch_scale: 105\nzoom_punch_interval_sec: 9\naudio_target_lufs: -14\ngenerate_subtitles: true\nsubtitle_style: sentences\n---\n",
+        )
+        .unwrap();
+
+        let loaded = load_custom_recipes_from_dir(&skills_path);
+        assert_eq!(loaded.len(), 2, "expected 2 custom recipes (README.md skipped), got {loaded:?}");
+        let json_r = loaded.iter().find(|r| r.id == "my-custom").unwrap();
+        assert!(json_r.is_custom && json_r.auto_reframe && json_r.zoom_punch_scale == Some(110.0));
+        let md_r = loaded.iter().find(|r| r.name == "Fast Vlog").unwrap();
+        assert!(md_r.is_custom && md_r.remove_pauses && md_r.audio_target_lufs == Some(-14.0) && md_r.zoom_punch_scale == Some(105.0));
     }
 }

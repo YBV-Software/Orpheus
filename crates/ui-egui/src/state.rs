@@ -249,6 +249,22 @@ pub struct AiToolsState {
     pub all_in_one_attachments: Vec<String>,
     pub all_in_one_fetch_wikimedia: bool,
     pub all_in_one_ollama_url: String,
+    #[serde(default)]
+    pub selected_skill_recipe_id: Option<String>,
+    #[serde(default)]
+    pub vod_custom_game_hints: String,
+    #[serde(default)]
+    pub vod_split_sub_chapters: bool,
+    #[serde(default)]
+    pub vod_compute_device: filmcraft_engine::ai_models::AiExecutionMode,
+    #[serde(default)]
+    pub vod_export_dir: String,
+    #[serde(default)]
+    pub vod_export_mode: String,
+    #[serde(skip)]
+    pub cached_skill_recipes: Vec<filmcraft_engine::all_in_one::EditingSkillRecipe>,
+    #[serde(skip)]
+    pub skill_recipes_loaded: bool,
     pub subtitle_language: String,
     pub subtitle_model: String,
     pub subtitle_reels_mode: bool,
@@ -285,6 +301,10 @@ pub struct AiToolsState {
     pub all_in_one_job: Option<u64>,
     #[serde(skip)]
     pub vod_chapters_job: Option<u64>,
+    #[serde(skip)]
+    pub vod_batch_export_job: Option<u64>,
+    #[serde(skip)]
+    pub vod_last_export_dir: Option<String>,
     #[serde(skip)]
     pub silence_job: Option<u64>,
     #[serde(skip)]
@@ -365,6 +385,14 @@ impl Default for AiToolsState {
             all_in_one_attachments: Vec::new(),
             all_in_one_fetch_wikimedia: false,
             all_in_one_ollama_url: "http://127.0.0.1:11434".into(),
+            selected_skill_recipe_id: None,
+            vod_custom_game_hints: String::new(),
+            vod_split_sub_chapters: false,
+            vod_compute_device: filmcraft_engine::ai_models::AiExecutionMode::Auto,
+            vod_export_dir: String::new(),
+            vod_export_mode: "mp4".into(),
+            cached_skill_recipes: Vec::new(),
+            skill_recipes_loaded: false,
             subtitle_language: "bg".into(),
             subtitle_model: "large-v3-turbo".into(),
             subtitle_reels_mode: false,
@@ -385,6 +413,8 @@ impl Default for AiToolsState {
             ai_models_download_error: None,
             all_in_one_job: None,
             vod_chapters_job: None,
+            vod_batch_export_job: None,
+            vod_last_export_dir: None,
             silence_job: None,
             job_queue: AiJobQueue::default(),
             toast: None,

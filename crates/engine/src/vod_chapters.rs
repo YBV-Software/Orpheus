@@ -35,8 +35,25 @@ use crate::{EngineError, Job, Result, Session};
 
 /// Default sparse sampling interval in seconds for long VOD chapter detection when not using adaptive cadence.
 pub const DEFAULT_SAMPLE_INTERVAL_SEC: f64 = 20.0;
-/// Minimum sustained duration in seconds required to confirm a new chapter boundary on long VODs.
+/// Minimum sustained duration in seconds required to confirm a new chapter boundary on medium VODs.
 pub const DEFAULT_MIN_CHAPTER_SEC: f64 = 45.0;
+
+/// Scale minimum chapter duration dynamically with total VOD length:
+/// - `<= 2 min`: `5.0s` (preserves short multi-clip timelines)
+/// - `< 30 min`: `30.0s`
+/// - `30 min ..= 2 hours`: `180.0s` (3 min)
+/// - `> 2 hours`: `420.0s` (7 min)
+pub fn adaptive_min_chapter_sec(total_duration_sec: f64) -> f64 {
+    if !total_duration_sec.is_finite() || total_duration_sec <= 120.0 {
+        5.0
+    } else if total_duration_sec < 1_800.0 {
+        30.0
+    } else if total_duration_sec <= 7_200.0 {
+        180.0
+    } else {
+        420.0
+    }
+}
 
 /// Compute an adaptive frame sampling interval (seconds) based on total timeline duration:
 /// - `<= 2 min`: `3.0s` (clamped so at least 6 samples are taken)
@@ -1012,8 +1029,369 @@ fn snippet_for_window(transcript: &[(f64, f64, String)], max_seg_dur: f64, start
     transcript[lo..hi].iter().filter(|(s, e, _)| *e >= start_sec && *s <= end_sec).map(|(_, _, t)| t.as_str()).collect::<Vec<_>>().join(" ")
 }
 
-/// Smooth a sequence of per-sample vision category predictions with a sliding majority-vote window
-/// (`window_radius = 1` -> 3-sample window) so brief Alt+Tabs or loading screens never split chapters.
+// -------------------------------------------------------------------------------------------------
+// Embedding-space classification + HMM / Viterbi temporal decoding
+// -------------------------------------------------------------------------------------------------
+//
+// Each sampled frame yields CLIP cosine similarities against every category's averaged text
+// embedding. Those are turned into calibrated log-posteriors with CLIP's own logit scale, combined
+// with frame-derived text cues (OCR) and weaker transcript cues, and decoded jointly over time by a
+// Viterbi pass over a sticky HMM whose switch probability follows the sampling interval and the
+// expected chapter length. Filename and custom-game hints only (a) admit a category into the state
+// set and (b) add a tiny bounded log-prior: they break exact ties but never outvote pixels.
+
+/// The category that describes a person on camera. A corner webcam over gameplay must not turn
+/// gameplay into this category, so it is also scored on the centre crop ([`fuse_webcam_scores`]).
+pub const CAMERA_CATEGORY: &str = "Just Chatting";
+/// CLIP's learned logit scale (`exp(4.6052) = 100`): a 0.01 cosine gap is a 1-nat log-odds gap,
+/// matching how the image and text towers were trained.
+pub const CLIP_LOGIT_SCALE: f32 = 100.0;
+/// Sampled frames are strongly correlated in time, so each counts as half an independent observation.
+const FRAME_EVIDENCE_WEIGHT: f32 = 0.5;
+/// Log-evidence (nats) of a full-confidence on-screen OCR cue. OCR reads the frame itself.
+const OCR_CUE_NATS: f32 = 2.5;
+/// Log-evidence (nats) of a full-confidence transcript cue (speech mentions are weaker than pixels).
+const TRANSCRIPT_CUE_NATS: f32 = 1.0;
+/// Log-evidence (nats) of a label from a non-embedding source: Ollama vision, or a short clip's
+/// filename when no frame could be decoded at all.
+const FALLBACK_LABEL_NATS: f32 = 2.0;
+/// Per-frame filename / custom-hint log-prior at full confidence. At [`CLIP_LOGIT_SCALE`] and
+/// [`FRAME_EVIDENCE_WEIGHT`] this equals a 0.003 cosine gap: it breaks ties between categories the
+/// pixels cannot separate, but any frame whose pixels prefer another category by more wins.
+pub const HINT_FRAME_PRIOR_NATS: f32 = 0.15;
+/// Initial-state hint prior, applied once at the first sample.
+const HINT_INITIAL_PRIOR_NATS: f32 = 1.0;
+/// When the camera category is within this cosine gap of the best content category on the full
+/// frame, the centre crop is embedded as well so a corner webcam is told apart from a full-screen camera.
+pub const CAMERA_CROP_MARGIN: f32 = 0.03;
+/// Upper bound on HMM states (candidate categories) per VOD.
+const MAX_HMM_STATES: usize = 16;
+/// A category enters the state set once its summed posterior reaches this fraction of observed frames.
+const STATE_MIN_MASS_FRACTION: f64 = 0.02;
+/// Upper bound on the per-step switch probability away from clip cuts.
+const MAX_SWITCH_PROB: f64 = 0.2;
+/// Switch probability across an explicit clip cut on the timeline.
+const CUT_SWITCH_PROB: f64 = 0.5;
+/// Frames beyond this are not decoded (bounds the `frames x states` backpointer table).
+const MAX_DECODE_FRAMES: usize = 200_000;
+
+/// Per-sample evidence for the temporal decoder. No raw pixels are kept.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrameEvidence {
+    pub time_sec: f64,
+    /// Raw cosine similarities of the full-frame CLIP embedding against each category.
+    pub full_scores: Vec<(String, f32)>,
+    /// Cosine similarities of the centre crop (webcam corners excluded), when it was embedded.
+    pub center_scores: Option<Vec<(String, f32)>>,
+    /// On-screen OCR cue `(category, confidence 0..=1)`.
+    pub ocr_cue: Option<(String, f32)>,
+    /// Transcript cue `(category, confidence 0..=1)`.
+    pub transcript_cue: Option<(String, f32)>,
+    /// Label from a non-embedding source (Ollama vision / short-clip filename with no frame).
+    pub fallback_label: Option<String>,
+    /// Filename / custom-game prior hints for the clip under this sample `(category, confidence)`.
+    pub prior_hints: Vec<(String, f32)>,
+}
+
+impl FrameEvidence {
+    fn has_observation(&self) -> bool {
+        self.full_scores.iter().any(|(_, s)| s.is_finite()) || self.ocr_cue.is_some() || self.transcript_cue.is_some() || self.fallback_label.is_some()
+    }
+}
+
+/// Combine full-frame and centre-crop CLIP scores so a corner webcam cannot claim a gameplay frame.
+///
+/// The camera category keeps the *lower* of its two scores: a full-screen camera fills the centre
+/// crop too, while a corner webcam disappears from it. Content categories keep the *higher* score,
+/// because gameplay, browsers and editors dominate the centre of the screen.
+pub fn fuse_webcam_scores(full: &[(String, f32)], center: Option<&[(String, f32)]>) -> Vec<(String, f32)> {
+    let Some(center) = center.filter(|c| !c.is_empty()) else {
+        return full.to_vec();
+    };
+    full.iter()
+        .map(|(title, full_score)| {
+            let crop = center.iter().find(|(t, _)| t == title).map(|(_, s)| *s).filter(|s| s.is_finite());
+            let fused = match crop {
+                Some(c) if !full_score.is_finite() => c,
+                Some(c) if title == CAMERA_CATEGORY => full_score.min(c),
+                Some(c) => full_score.max(c),
+                None => *full_score,
+            };
+            (title.clone(), fused)
+        })
+        .collect()
+}
+
+/// Whether the camera category is close enough to the best content category on the full frame
+/// that the centre crop must be embedded to separate a corner webcam from a full-screen camera.
+pub fn camera_is_competitive(full: &[(String, f32)]) -> bool {
+    let Some(cam) = full.iter().find(|(t, _)| t == CAMERA_CATEGORY).map(|(_, s)| *s).filter(|s| s.is_finite()) else {
+        return false;
+    };
+    let best_content = full
+        .iter()
+        .filter(|(t, s)| t != CAMERA_CATEGORY && s.is_finite())
+        .map(|(_, s)| *s)
+        .fold(f32::NEG_INFINITY, f32::max);
+    !best_content.is_finite() || cam >= best_content - CAMERA_CROP_MARGIN
+}
+
+/// Crop the central region of an RGBA8 frame (22..78 % wide, 20..80 % high), where corner webcams,
+/// chat boxes and alerts do not reach. Returns `None` for malformed or tiny buffers.
+pub fn center_crop_rgba(rgba: &[u8], width: usize, height: usize) -> Option<(Vec<u8>, usize, usize)> {
+    let expected = width.checked_mul(height)?.checked_mul(4)?;
+    if width < 16 || height < 16 || rgba.len() < expected {
+        return None;
+    }
+    let x0 = width.checked_mul(22)? / 100;
+    let x1 = width.checked_mul(78)? / 100;
+    let y0 = height.checked_mul(20)? / 100;
+    let y1 = height.checked_mul(80)? / 100;
+    let crop_w = x1.checked_sub(x0)?;
+    let crop_h = y1.checked_sub(y0)?;
+    if crop_w < 8 || crop_h < 8 {
+        return None;
+    }
+    let row_bytes = crop_w.checked_mul(4)?;
+    let mut out = Vec::with_capacity(row_bytes.checked_mul(crop_h)?);
+    for y in y0..y1 {
+        let start = y.checked_mul(width)?.checked_add(x0)?.checked_mul(4)?;
+        out.extend_from_slice(rgba.get(start..start.checked_add(row_bytes)?)?);
+    }
+    Some((out, crop_w, crop_h))
+}
+
+/// Calibrated zero-shot posteriors `p(category | frame) = softmax(CLIP_LOGIT_SCALE * cosine)`,
+/// in input order. Non-finite scores get probability zero; an empty or all-invalid input yields `[]`.
+pub fn clip_posteriors(scores: &[(String, f32)]) -> Vec<(String, f32)> {
+    let max = scores.iter().map(|(_, s)| *s).filter(|s| s.is_finite()).fold(f32::NEG_INFINITY, f32::max);
+    if !max.is_finite() {
+        return Vec::new();
+    }
+    let exps: Vec<f64> = scores
+        .iter()
+        .map(|(_, s)| if s.is_finite() { f64::from(CLIP_LOGIT_SCALE * (s - max)).exp() } else { 0.0 })
+        .collect();
+    let sum: f64 = exps.iter().sum();
+    if !(sum.is_finite() && sum > 0.0) {
+        return Vec::new();
+    }
+    scores.iter().zip(exps).map(|((t, _), e)| (t.clone(), (e / sum) as f32)).collect()
+}
+
+fn clamp_confidence(c: f32) -> f32 {
+    if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Choose the HMM state set: categories whose summed posterior (plus explicit cue / label mass)
+/// reaches [`STATE_MIN_MASS_FRACTION`] of observed frames, then hinted categories. Rare one-frame
+/// misfires never become states. Hints alone never create states: without any observation the
+/// result is empty.
+fn candidate_states(evidence: &[FrameEvidence], fused: &[Vec<(String, f32)>], session_hints: &[String]) -> Vec<String> {
+    let mut mass: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
+    let mut observed = 0usize;
+    for (ev, scores) in evidence.iter().zip(fused) {
+        if !ev.has_observation() {
+            continue;
+        }
+        observed += 1;
+        // `clip_posteriors` keeps input order (or is empty), so zipping pairs each title with its posterior.
+        for ((title, _), (_, p)) in scores.iter().zip(clip_posteriors(scores)) {
+            *mass.entry(title.as_str()).or_insert(0.0) += f64::from(p);
+        }
+        for (title, conf) in ev.ocr_cue.iter().chain(ev.transcript_cue.iter()) {
+            *mass.entry(title.as_str()).or_insert(0.0) += f64::from(clamp_confidence(*conf));
+        }
+        if let Some(label) = ev.fallback_label.as_deref() {
+            *mass.entry(label).or_insert(0.0) += 1.0;
+        }
+    }
+    if observed == 0 {
+        return Vec::new();
+    }
+    let min_mass = (observed as f64 * STATE_MIN_MASS_FRACTION).max(1.0);
+    let mut ranked: Vec<(&str, f64)> = mass.into_iter().filter(|(t, m)| !t.trim().is_empty() && *m >= min_mass).collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let mut states: Vec<String> = Vec::with_capacity(MAX_HMM_STATES);
+    for (title, _) in ranked {
+        if states.len() >= MAX_HMM_STATES {
+            break;
+        }
+        states.push(title.to_string());
+    }
+    if states.is_empty() {
+        return states;
+    }
+    let hinted = session_hints.iter().map(String::as_str).chain(evidence.iter().flat_map(|e| e.prior_hints.iter().map(|(t, _)| t.as_str())));
+    for title in hinted {
+        if states.len() >= MAX_HMM_STATES {
+            break;
+        }
+        let trimmed = title.trim();
+        if !trimmed.is_empty() && !states.iter().any(|s| s.eq_ignore_ascii_case(trimmed)) {
+            states.push(trimmed.to_string());
+        }
+    }
+    states
+}
+
+/// Fill `out` (one slot per state) with the frame's log-evidence.
+fn frame_log_evidence(ev: &FrameEvidence, fused: &[(String, f32)], states: &[String], out: &mut [f32]) {
+    out.fill(0.0);
+    let frame_min = fused.iter().map(|(_, s)| *s).filter(|s| s.is_finite()).fold(f32::INFINITY, f32::min);
+    if frame_min.is_finite() {
+        // Categorical log-posterior restricted to the state set; categories the frame was not
+        // scored against get the frame's weakest score.
+        let logits: Vec<f32> = states
+            .iter()
+            .map(|st| {
+                let cos = fused.iter().find(|(t, _)| t.eq_ignore_ascii_case(st)).map(|(_, s)| *s).filter(|s| s.is_finite()).unwrap_or(frame_min);
+                CLIP_LOGIT_SCALE * cos
+            })
+            .collect();
+        let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let lse = max + logits.iter().map(|l| (l - max).exp()).sum::<f32>().ln();
+        for (slot, l) in out.iter_mut().zip(&logits) {
+            *slot = FRAME_EVIDENCE_WEIGHT * (l - lse);
+        }
+    }
+    let mut add = |title: &str, nats: f32| {
+        if let Some(idx) = states.iter().position(|s| s.eq_ignore_ascii_case(title))
+            && let Some(slot) = out.get_mut(idx)
+        {
+            *slot += nats;
+        }
+    };
+    if let Some((title, conf)) = &ev.ocr_cue {
+        add(title, OCR_CUE_NATS * clamp_confidence(*conf));
+    }
+    if let Some((title, conf)) = &ev.transcript_cue {
+        add(title, TRANSCRIPT_CUE_NATS * clamp_confidence(*conf));
+    }
+    if let Some(label) = &ev.fallback_label {
+        add(label, FALLBACK_LABEL_NATS);
+    }
+    for (title, conf) in &ev.prior_hints {
+        add(title, HINT_FRAME_PRIOR_NATS * clamp_confidence(*conf));
+    }
+    for slot in out.iter_mut() {
+        if !slot.is_finite() {
+            *slot = 0.0;
+        }
+    }
+}
+
+/// Decode the most likely category per sample with a sticky HMM (Viterbi).
+///
+/// - Emissions: [`clip_posteriors`] over the state set from webcam-fused CLIP scores
+///   ([`fuse_webcam_scores`]), plus OCR / transcript / fallback-label evidence and the bounded
+///   [`HINT_FRAME_PRIOR_NATS`] filename prior.
+/// - Transitions: switch probability `dt / expected_chapter_sec` (capped at [`MAX_SWITCH_PROB`]),
+///   raised to [`CUT_SWITCH_PROB`] when a clip cut lies between two samples.
+///
+/// Returns one entry per input sample; all `None` when no sample carries any observation.
+/// Runs in `O(frames x states)` time and memory.
+pub fn decode_category_path(
+    evidence: &[FrameEvidence],
+    session_hints: &[String],
+    clip_boundaries_sec: &[f64],
+    expected_chapter_sec: f64,
+) -> Vec<Option<String>> {
+    let n = evidence.len();
+    if n == 0 || n > MAX_DECODE_FRAMES {
+        return vec![None; n];
+    }
+    let fused: Vec<Vec<(String, f32)>> = evidence.iter().map(|e| fuse_webcam_scores(&e.full_scores, e.center_scores.as_deref())).collect();
+    let states = candidate_states(evidence, &fused, session_hints);
+    let k = states.len();
+    if k == 0 {
+        return vec![None; n];
+    }
+    let Some(cells) = n.checked_mul(k) else {
+        return vec![None; n];
+    };
+
+    let mut emis = vec![0.0_f32; cells];
+    for (row, (ev, scores)) in emis.chunks_exact_mut(k).zip(evidence.iter().zip(&fused)) {
+        frame_log_evidence(ev, scores, &states, row);
+    }
+
+    let mut cuts: Vec<f64> = clip_boundaries_sec.iter().copied().filter(|b| b.is_finite()).collect();
+    cuts.sort_by(f64::total_cmp);
+    let expected = if expected_chapter_sec.is_finite() && expected_chapter_sec >= 1.0 { expected_chapter_sec } else { 60.0 };
+    let others = (k.saturating_sub(1)).max(1) as f64;
+    let transition = |prev_t: f64, t: f64| -> (f64, f64) {
+        let crossed_cut = prev_t.is_finite() && t.is_finite() && {
+            let idx = cuts.partition_point(|&b| b <= prev_t);
+            cuts.get(idx).is_some_and(|&b| b <= t)
+        };
+        let dt = if prev_t.is_finite() && t.is_finite() { (t - prev_t).max(0.0) } else { 0.0 };
+        let p = if crossed_cut { CUT_SWITCH_PROB } else { (dt / expected).clamp(1e-6, MAX_SWITCH_PROB) };
+        ((1.0 - p).ln(), (p / others).ln())
+    };
+
+    // Initial distribution: uniform plus the first clip's hint prior.
+    let mut delta: Vec<f64> = vec![0.0; k];
+    for (title, conf) in &evidence[0].prior_hints {
+        if let Some(idx) = states.iter().position(|s| s.eq_ignore_ascii_case(title)) {
+            delta[idx] += f64::from(HINT_INITIAL_PRIOR_NATS * clamp_confidence(*conf));
+        }
+    }
+    for (d, e) in delta.iter_mut().zip(&emis[..k]) {
+        *d += f64::from(*e);
+    }
+
+    // `k <= MAX_HMM_STATES (16)`, so a state index always fits in a byte.
+    let mut back = vec![0_u8; cells];
+    let mut next = vec![0.0_f64; k];
+    for i in 1..n {
+        let (ln_stay, ln_switch) = transition(evidence[i - 1].time_sec, evidence[i].time_sec);
+        let mut best = 0usize;
+        let mut second: Option<usize> = None;
+        for j in 1..k {
+            if delta[j] > delta[best] {
+                second = Some(best);
+                best = j;
+            } else if second.is_none_or(|s| delta[j] > delta[s]) {
+                second = Some(j);
+            }
+        }
+        let row = i * k;
+        for j in 0..k {
+            let mut score = delta[j] + ln_stay;
+            let mut arg = j;
+            let from = if j == best { second } else { Some(best) };
+            if k > 1
+                && let Some(o) = from
+                && delta[o] + ln_switch > score
+            {
+                score = delta[o] + ln_switch;
+                arg = o;
+            }
+            next[j] = score + f64::from(emis[row + j]);
+            back[row + j] = u8::try_from(arg).unwrap_or(0);
+        }
+        std::mem::swap(&mut delta, &mut next);
+    }
+
+    let mut state = (0..k).max_by(|&a, &b| delta[a].total_cmp(&delta[b]).then_with(|| b.cmp(&a))).unwrap_or(0);
+    let mut path = vec![0usize; n];
+    for i in (0..n).rev() {
+        path[i] = state;
+        if i > 0 {
+            state = usize::from(back[i * k + state]).min(k - 1);
+        }
+    }
+    vod_debug_log(&format!("viterbi_decode: frames={n} states={states:?} expected_chapter={expected:.0}s"));
+    path.into_iter().map(|j| states.get(j).cloned()).collect()
+}
+
+/// Expected chapter length for the HMM switch prior: four minimum chapters, at least two minutes.
+pub fn expected_chapter_sec(min_chapter_sec: f64) -> f64 {
+    if min_chapter_sec.is_finite() { (min_chapter_sec * 4.0).max(120.0) } else { 120.0 }
+}
+
+/// Smooth a sequence of per-sample vision category predictions with a sliding majority-vote window.
 pub fn smooth_category_predictions(raw: &[Option<String>], window_radius: usize) -> Vec<Option<String>> {
     let n = raw.len();
     if n == 0 || window_radius == 0 {
@@ -1031,9 +1409,7 @@ pub fn smooth_category_predictions(raw: &[Option<String>], window_radius: usize)
         }
         let center = raw[i].as_deref();
         let center_votes = center.and_then(|c| counts.get(c).copied()).unwrap_or(0);
-        let best = counts
-            .into_iter()
-            .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)));
+        let best = counts.into_iter().max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)));
         let chosen = match (best, center) {
             (Some((lbl, cnt)), Some(_)) if cnt > center_votes => Some(lbl.to_string()),
             (_, Some(c)) => Some(c.to_string()),
@@ -1045,8 +1421,8 @@ pub fn smooth_category_predictions(raw: &[Option<String>], window_radius: usize)
     out
 }
 
-/// Smooth per-sample vision predictions using a dynamic window (`1` when `< 6` samples, `3` otherwise)
-/// while never bleeding votes across explicit clip cut boundaries in `clip_boundaries_sec`.
+/// Smooth per-sample vision predictions using a dynamic majority-vote window without bleeding across
+/// explicit clip cut boundaries in `clip_boundaries_sec`.
 pub fn smooth_category_predictions_with_boundaries(
     sample_times: &[f64],
     raw: &[Option<String>],
@@ -1056,12 +1432,20 @@ pub fn smooth_category_predictions_with_boundaries(
     if n < 6 || sample_times.len() != n {
         return raw.to_vec();
     }
+    let span_sec = (sample_times.last().copied().unwrap_or(0.0) - sample_times.first().copied().unwrap_or(0.0)).max(0.0);
+    let radius = if span_sec > 7_200.0 {
+        3usize
+    } else if span_sec > 1_800.0 {
+        2usize
+    } else {
+        1usize
+    };
     let seg_of = |t: f64| -> usize { clip_boundaries_sec.partition_point(|&b| b <= t + 1e-4) };
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let my_seg = seg_of(sample_times[i]);
-        let lo = i.saturating_sub(1);
-        let hi = (i + 2).min(n);
+        let lo = i.saturating_sub(radius);
+        let hi = (i + radius + 1).min(n);
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for j in lo..hi {
             if seg_of(sample_times[j]) == my_seg
@@ -1085,7 +1469,8 @@ pub fn smooth_category_predictions_with_boundaries(
 }
 
 /// Merge contiguous smoothed vision category predictions `(time_sec, title)` into clean chapter markers,
-/// snapping category transitions onto nearby clip cut boundaries when present.
+/// snapping category transitions onto nearby clip cut boundaries when present and collapsing short
+/// `A -> B -> A` sandwiches (`B < 5 min`) on long VODs (`> 1 hour`).
 pub fn chapters_from_vision_predictions_with_boundaries(
     sample_times: &[f64],
     smoothed: &[Option<String>],
@@ -1130,7 +1515,7 @@ pub fn chapters_from_vision_predictions_with_boundaries(
     if let Some(last) = runs.last_mut() {
         last.1 = total_duration_sec;
     }
-    let mut merged: Vec<(f64, f64, String)> = Vec::new();
+    let mut merged: Vec<(f64, f64, String, bool)> = Vec::new();
     for (s, e, title, on_clip_cut) in runs {
         let eff_min = if on_clip_cut { min_chapter_sec.min(3.0) } else { min_chapter_sec };
         if let Some(prev) = merged.last_mut()
@@ -1145,10 +1530,50 @@ pub fn chapters_from_vision_predictions_with_boundaries(
             prev.1 = e;
             continue;
         }
-        merged.push((s, e, title));
+        merged.push((s, e, title, on_clip_cut));
     }
-    merged.truncate(MAX_CHAPTERS);
-    merged
+
+    // Absorb a tiny leading fragment into the following chapter if it wasn't an explicit clip cut.
+    if merged.len() >= 2 && !merged[1].3 && (merged[0].1 - merged[0].0) < min_chapter_sec {
+        let start0 = merged[0].0;
+        merged.remove(0);
+        merged[0].0 = start0;
+    }
+
+    // Collapse `A -> B -> A` sandwiches where `B` is shorter than 5 minutes on long VODs (> 1 hour).
+    if total_duration_sec > 3_600.0 {
+        let sandwich_max_sec = 300.0_f64.max(min_chapter_sec);
+        let mut changed = true;
+        while changed && merged.len() >= 3 {
+            changed = false;
+            let mut i = 1usize;
+            while i + 1 < merged.len() {
+                let b_dur = merged[i].1 - merged[i].0;
+                let b_on_cut = merged[i].3;
+                if !b_on_cut && b_dur < sandwich_max_sec && merged[i - 1].2 == merged[i + 1].2 {
+                    merged[i - 1].1 = merged[i + 1].1;
+                    merged.drain(i..=i + 1);
+                    changed = true;
+                    break;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    // Final deduplication of any adjacent identical chapters.
+    let mut final_chapters: Vec<(f64, f64, String)> = Vec::with_capacity(merged.len());
+    for (s, e, title, _) in merged {
+        if let Some(prev) = final_chapters.last_mut()
+            && prev.2 == title
+        {
+            prev.1 = e;
+        } else {
+            final_chapters.push((s, e, title));
+        }
+    }
+    final_chapters.truncate(MAX_CHAPTERS);
+    final_chapters
         .into_iter()
         .enumerate()
         .map(|(i, (s, e, title))| {
@@ -1181,7 +1606,7 @@ fn vod_debug_log(msg: &str) {
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("vod_debug.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let ts = chrono::Utc::now().to_rfc3339();
+        let ts = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
         let _ = writeln!(f, "[{ts}] {msg}");
         let _ = f.flush();
     }
@@ -1240,6 +1665,136 @@ fn sample_frame_ffmpeg_rgba(path: &str, media_sec: f64) -> Option<(Vec<u8>, usiz
 #[cfg(target_arch = "wasm32")]
 fn sample_frame_ffmpeg_rgba(_path: &str, _media_sec: f64) -> Option<(Vec<u8>, usize, usize)> {
     None
+}
+
+/// Stream `224x224` RGBA8 frames from a local video clip using a single `ffmpeg` process
+/// (`-vf "fps=1/<step>,scale=224:224:flags=bicubic"`, `rawvideo` `rgb24` piped to stdout).
+///
+/// Reuses a single `224x224` buffer so multi-hour VODs scan in seconds with constant RAM.
+/// Calls `on_frame(frame_index, rgba, 224, 224)` for each frame and returns the count streamed.
+#[cfg(not(target_arch = "wasm32"))]
+fn stream_clip_frames_ffmpeg_rgba<F>(
+    path: &str,
+    start_media_sec: f64,
+    media_duration_sec: f64,
+    media_step_sec: f64,
+    max_frames: usize,
+    prog: Option<&Progress>,
+    mut on_frame: F,
+) -> Result<usize>
+where
+    F: FnMut(usize, &[u8], usize, usize) -> Result<()>,
+{
+    use std::process::Stdio;
+
+    const DIM: usize = 224;
+    const RGB_BYTES: usize = DIM * DIM * 3;
+    const RGBA_BYTES: usize = DIM * DIM * 4;
+    if path.trim().is_empty()
+        || !std::path::Path::new(path).is_file()
+        || !start_media_sec.is_finite()
+        || !media_duration_sec.is_finite()
+        || media_duration_sec <= 0.1
+        || !media_step_sec.is_finite()
+        || media_step_sec < 0.25
+        || max_frames == 0
+    {
+        return Ok(0);
+    }
+
+    let vf = format!("fps=1/{media_step_sec:.4},scale={DIM}:{DIM}:flags=bicubic");
+    vod_debug_log(&format!(
+        "ffmpeg_stream: start media_in={start_media_sec:.3} dur={media_duration_sec:.3} vf={vf} path={path}"
+    ));
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-ss",
+        &format!("{:.3}", start_media_sec.max(0.0)),
+        "-t",
+        &format!("{:.3}", media_duration_sec.max(0.1)),
+        "-i",
+        path,
+        "-vf",
+        &vf,
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        vod_debug_log("ffmpeg_stream: failed to spawn ffmpeg");
+        return Ok(0);
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(0);
+    };
+
+    let mut rgb_buf = vec![0u8; RGB_BYTES];
+    let mut rgba_buf = vec![255u8; RGBA_BYTES];
+    let mut count = 0usize;
+    let mut cb_err: Option<EngineError> = None;
+
+    while count < max_frames {
+        if let Err(e) = check_cancelled(prog) {
+            cb_err = Some(e);
+            break;
+        }
+        if stdout.read_exact(&mut rgb_buf).is_err() {
+            break;
+        }
+        let (rgb_px, _) = rgb_buf.as_chunks::<3>();
+        let (rgba_px, _) = rgba_buf.as_chunks_mut::<4>();
+        for (src, dst) in rgb_px.iter().zip(rgba_px.iter_mut()) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst[3] = 255;
+        }
+        if let Err(e) = on_frame(count, &rgba_buf, DIM, DIM) {
+            cb_err = Some(e);
+            break;
+        }
+        count += 1;
+    }
+
+    drop(stdout);
+    let _ = child.kill();
+    let _ = child.wait();
+    vod_debug_log(&format!("ffmpeg_stream: finished frames={count}"));
+    if let Some(e) = cb_err {
+        return Err(e);
+    }
+    Ok(count)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stream_clip_frames_ffmpeg_rgba<F>(
+    _path: &str,
+    _start_media_sec: f64,
+    _media_duration_sec: f64,
+    _media_step_sec: f64,
+    _max_frames: usize,
+    _prog: Option<&Progress>,
+    _on_frame: F,
+) -> Result<usize>
+where
+    F: FnMut(usize, &[u8], usize, usize) -> Result<()>,
+{
+    Ok(0)
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
@@ -1336,6 +1891,416 @@ fn find_active_clip(tracks: &[Vec<SampleSourceClip>], t: f64) -> Option<&SampleS
     None
 }
 
+/// Configuration for the 4-step VOD segmentation pipeline (Saerens EM + Viterbi + Online Prototype Adaptation).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegmentVodConfig {
+    pub logit_scale: f32,
+    pub em_iters: usize,
+    pub margin_nats: f32,
+    pub proto_iters: usize,
+    pub alpha: f32,
+}
+
+impl Default for SegmentVodConfig {
+    fn default() -> Self {
+        Self {
+            logit_scale: 100.0,
+            em_iters: 50,
+            margin_nats: 0.4,
+            proto_iters: 2,
+            alpha: 2.0,
+        }
+    }
+}
+
+/// A contiguous VOD chapter segment returned by [`segment_vod`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VodSegment {
+    pub start_frame: usize,
+    pub end_frame: usize,
+    pub class_idx: usize,
+}
+
+fn l2_norm_in_place(v: &mut [f32]) {
+    let sq: f64 = v.iter().filter(|x| x.is_finite()).map(|&x| f64::from(x) * f64::from(x)).sum();
+    let norm = sq.sqrt() as f32;
+    if norm.is_finite() && norm > 1e-12 {
+        for x in v.iter_mut() {
+            *x = if x.is_finite() { *x / norm } else { 0.0 };
+        }
+    }
+}
+
+/// Compute flat `T × C` scaled cosine-similarity logits (`logit_scale * dot(img_i, proto_j)`).
+pub fn cosine_logits(imgs: &[f32], protos: &[f32], t: usize, c: usize, d: usize, logit_scale: f32) -> Vec<f32> {
+    if t == 0 || c == 0 || d == 0 || imgs.len() < t.saturating_mul(d) || protos.len() < c.saturating_mul(d) {
+        return Vec::new();
+    }
+    let mut out = vec![0.0_f32; t * c];
+    for i in 0..t {
+        let img = &imgs[i * d..(i + 1) * d];
+        for j in 0..c {
+            let proto = &protos[j * d..(j + 1) * d];
+            let mut dot = 0.0_f32;
+            for k in 0..d {
+                dot += img[k] * proto[k];
+            }
+            out[i * c + j] = if dot.is_finite() { dot * logit_scale } else { 0.0 };
+        }
+    }
+    out
+}
+
+/// Row-wise numerically stable `log_softmax` over a flat `T × C` logit matrix.
+pub fn log_softmax_rows(logits: &[f32], t: usize, c: usize) -> Vec<f32> {
+    if t == 0 || c == 0 || logits.len() < t.saturating_mul(c) {
+        return Vec::new();
+    }
+    let mut out = vec![0.0_f32; t * c];
+    for i in 0..t {
+        let mut m = f32::NEG_INFINITY;
+        for a in 0..c {
+            let v = logits[i * c + a];
+            if v.is_finite() && v > m {
+                m = v;
+            }
+        }
+        if !m.is_finite() {
+            m = 0.0;
+        }
+        let mut sum_exp = 0.0_f64;
+        for a in 0..c {
+            let v = logits[i * c + a];
+            if v.is_finite() {
+                sum_exp += f64::from(v - m).exp();
+            }
+        }
+        let lse = f64::from(m) + sum_exp.max(1e-30).ln();
+        for a in 0..c {
+            let v = logits[i * c + a];
+            out[i * c + a] = if v.is_finite() { (f64::from(v) - lse) as f32 } else { -100.0 };
+        }
+    }
+    out
+}
+
+/// **Step 1 (Saerens Prior-Shift EM):**
+/// Estimate whole-VOD class priors `π_c` via iterative EM (`em_iters = 50`) and return
+/// `(surviving_class_indices, estimated_priors)` pruning classes with `π_c < min_prior`.
+pub fn discover_active(logits: &[f32], t: usize, c: usize, em_iters: usize, min_prior: f32) -> (Vec<usize>, Vec<f32>) {
+    if t == 0 || c == 0 || logits.len() < t.saturating_mul(c) {
+        return (Vec::new(), Vec::new());
+    }
+    let log_q = log_softmax_rows(logits, t, c);
+    let mut pi = vec![1.0_f64 / (c as f64); c];
+    let mut log_pi = vec![0.0_f64; c];
+    let mut next_pi = vec![0.0_f64; c];
+
+    for _ in 0..em_iters {
+        for j in 0..c {
+            log_pi[j] = if pi[j] > 1e-15 { pi[j].ln() } else { -100.0 };
+            next_pi[j] = 0.0;
+        }
+        for i in 0..t {
+            let mut m = f64::NEG_INFINITY;
+            for j in 0..c {
+                let v = f64::from(log_q[i * c + j]) + log_pi[j];
+                if v > m {
+                    m = v;
+                }
+            }
+            if !m.is_finite() {
+                continue;
+            }
+            let mut denom = 0.0_f64;
+            for j in 0..c {
+                let v = f64::from(log_q[i * c + j]) + log_pi[j];
+                denom += (v - m).exp();
+            }
+            if denom > 1e-30 {
+                for j in 0..c {
+                    let v = f64::from(log_q[i * c + j]) + log_pi[j];
+                    next_pi[j] += (v - m).exp() / denom;
+                }
+            }
+        }
+        let inv_t = 1.0 / (t as f64);
+        for j in 0..c {
+            pi[j] = next_pi[j] * inv_t;
+        }
+    }
+
+    let pi_f32: Vec<f32> = pi.iter().map(|&p| p as f32).collect();
+    let thresh = f64::from(min_prior.max(0.0));
+    let mut active: Vec<usize> = (0..c).filter(|&j| pi[j] >= thresh).collect();
+    if active.is_empty()
+        && let Some((best_j, _)) = pi.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+    {
+        active.push(best_j);
+    }
+    (active, pi_f32)
+}
+
+/// **Viterbi Decoding (`O(T * K)`):**
+/// Find the globally optimal state sequence over `log_probs` (`T × K`) with symmetric switch
+/// penalty `switch_penalty` (in nats). Returns `(labels, mean_ln_p)`.
+pub fn viterbi(log_probs: &[f32], t: usize, k: usize, switch_penalty: f32) -> (Vec<usize>, f32) {
+    if t == 0 || k == 0 || log_probs.len() < t.saturating_mul(k) {
+        return (Vec::new(), 0.0);
+    }
+    let mut dp = vec![0.0_f32; k];
+    dp.copy_from_slice(&log_probs[0..k]);
+    let mut next_dp = vec![0.0_f32; k];
+    let mut backptr = vec![0usize; t * k];
+    let pen = switch_penalty.max(0.0);
+
+    for i in 1..t {
+        let mut best_idx = 0usize;
+        let mut best_val = f32::NEG_INFINITY;
+        let mut second_idx = 0usize;
+        let mut second_val = f32::NEG_INFINITY;
+        for (s, &v) in dp.iter().enumerate() {
+            if v > best_val {
+                second_val = best_val;
+                second_idx = best_idx;
+                best_val = v;
+                best_idx = s;
+            } else if v > second_val {
+                second_val = v;
+                second_idx = s;
+            }
+        }
+        for a in 0..k {
+            let stay = dp[a];
+            let (sw_state, sw_val) = if best_idx != a {
+                (best_idx, best_val - pen)
+            } else if k > 1 {
+                (second_idx, second_val - pen)
+            } else {
+                (a, f32::NEG_INFINITY)
+            };
+            let (prev_s, prev_v) = if sw_val > stay { (sw_state, sw_val) } else { (a, stay) };
+            next_dp[a] = prev_v + log_probs[i * k + a];
+            backptr[i * k + a] = prev_s;
+        }
+        std::mem::swap(&mut dp, &mut next_dp);
+    }
+
+    let mut path = vec![0usize; t];
+    let mut cur = dp
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(idx, _)| idx);
+    path[t - 1] = cur;
+    for i in (1..t).rev() {
+        cur = backptr[i * k + cur];
+        path[i - 1] = cur;
+    }
+
+    let sum_ln_p: f64 = (0..t).map(|i| f64::from(log_probs[i * k + path[i]])).sum();
+    (path, (sum_ln_p / (t as f64)) as f32)
+}
+
+fn refine_boundaries_one_step(labels: &mut [usize], log_probs: &[f32], k: usize) {
+    let t = labels.len();
+    if t < 4 || k == 0 || log_probs.len() < t.saturating_mul(k) {
+        return;
+    }
+    let mut i = 1usize;
+    while i < t {
+        if labels[i] != labels[i - 1] {
+            let left_cls = labels[i - 1];
+            let right_cls = labels[i];
+            let can_left = i >= 2 && labels[i - 2] == left_cls;
+            let can_right = i + 1 < t && labels[i + 1] == right_cls;
+            let mut best_shift = 0i32;
+            let mut best_gain = 0.0_f32;
+            if can_left {
+                let gain = log_probs[(i - 1) * k + right_cls] - log_probs[(i - 1) * k + left_cls];
+                if gain > best_gain {
+                    best_gain = gain;
+                    best_shift = -1;
+                }
+            }
+            if can_right {
+                let gain = log_probs[i * k + left_cls] - log_probs[i * k + right_cls];
+                if gain > best_gain {
+                    best_shift = 1;
+                }
+            }
+            if best_shift == -1 {
+                labels[i - 1] = right_cls;
+            } else if best_shift == 1 {
+                labels[i] = left_cls;
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn labels_to_segments(labels: &[usize], active_ids: &[usize]) -> Vec<VodSegment> {
+    if labels.is_empty() || active_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut segs: Vec<VodSegment> = Vec::new();
+    let mut start = 0usize;
+    let mut cur = labels[0];
+    for (i, &lbl) in labels.iter().enumerate().skip(1) {
+        if lbl != cur {
+            if let Some(&cls_idx) = active_ids.get(cur) {
+                segs.push(VodSegment { start_frame: start, end_frame: i, class_idx: cls_idx });
+            }
+            start = i;
+            cur = lbl;
+        }
+    }
+    if let Some(&cls_idx) = active_ids.get(cur) {
+        segs.push(VodSegment { start_frame: start, end_frame: labels.len(), class_idx: cls_idx });
+    }
+    segs
+}
+
+/// **4-Step VOD Segmentation Pipeline:**
+/// 1. Saerens Prior-Shift EM (`discover_active`, 50 iters) estimates whole-VOD class priors `π_c`
+///    and prunes inactive classes (`π_c < min_prior`).
+/// 2. Viterbi decoding (`viterbi`) over `log_softmax` with symmetric switch penalty
+///    `penalty = min_frames * margin_nats`.
+/// 3. Online VOD Prototype Adaptation (`proto_iters = 2`): updates each surviving prototype via
+///    `l2norm(text_active[j] + alpha * l2norm(mean(img | label == j)))` (`alpha = 2.0`), filtering
+///    BOTH `protos` and `text_active` by `alive` indices whenever a class drops to 0 frames.
+/// 4. Final Viterbi decoding + `±1` frame boundary refinement.
+#[allow(clippy::too_many_arguments)]
+pub fn segment_vod(
+    img_embs: &[f32],
+    text_protos: &[f32],
+    class_names: &[String],
+    t: usize,
+    c: usize,
+    d: usize,
+    step_sec: f64,
+    total_vod_secs: f64,
+    cfg: &SegmentVodConfig,
+) -> Vec<VodSegment> {
+    if t == 0 || c == 0 || d == 0 || img_embs.len() < t.saturating_mul(d) || text_protos.len() < c.saturating_mul(d) {
+        return Vec::new();
+    }
+    let min_chapter_secs = (total_vod_secs * 0.12).clamp(5.0, 300.0);
+    let min_frames = (min_chapter_secs / step_sec.max(0.1)).max(1.0);
+    let min_prior = (min_frames / (t as f64)).max(0.005) as f32;
+    let switch_penalty = (min_frames as f32) * cfg.margin_nats;
+
+    // Step 1: Saerens Prior-Shift EM over all C classes.
+    let full_logits = cosine_logits(img_embs, text_protos, t, c, d, cfg.logit_scale);
+    let (mut active_ids, priors) = discover_active(&full_logits, t, c, cfg.em_iters, min_prior);
+    if active_ids.is_empty() {
+        return Vec::new();
+    }
+
+    let surviving_summary: Vec<String> = active_ids
+        .iter()
+        .map(|&idx| {
+            let name = class_names.get(idx).map_or("?", String::as_str);
+            let p = priors.get(idx).copied().unwrap_or(0.0);
+            format!("{name}={p:.4}")
+        })
+        .collect();
+    vod_debug_log(&format!(
+        "segment_vod_em: T={t} C={c} min_chapter={min_chapter_secs:.1}s min_frames={min_frames:.1} min_prior={min_prior:.4} penalty={switch_penalty:.2} active=[{}]",
+        surviving_summary.join(", ")
+    ));
+
+    let mut k = active_ids.len();
+    let mut text_active = Vec::with_capacity(k * d);
+    for &idx in &active_ids {
+        text_active.extend_from_slice(&text_protos[idx * d..(idx + 1) * d]);
+    }
+    let mut protos = text_active.clone();
+
+    // Step 2: Initial Viterbi on active text prototypes.
+    let active_logits = cosine_logits(img_embs, &protos, t, k, d, cfg.logit_scale);
+    let mut log_probs = log_softmax_rows(&active_logits, t, k);
+    let (mut labels, mut mean_ln_p) = viterbi(&log_probs, t, k, switch_penalty);
+    let seg_count_0 = labels_to_segments(&labels, &active_ids).len();
+    vod_debug_log(&format!(
+        "segment_vod_iter[0]: active_k={k} segments={seg_count_0} mean_ln_p={mean_ln_p:.4}"
+    ));
+
+    // Step 3: Online VOD Prototype Adaptation (`proto_iters = 2`, `alpha = 2.0`).
+    for iter in 0..cfg.proto_iters {
+        let mut counts = vec![0usize; k];
+        let mut mean_imgs = vec![0.0_f32; k * d];
+        for i in 0..t {
+            let cls = labels[i];
+            if cls < k {
+                counts[cls] += 1;
+                let img = &img_embs[i * d..(i + 1) * d];
+                let dst = &mut mean_imgs[cls * d..(cls + 1) * d];
+                for q in 0..d {
+                    dst[q] += img[q];
+                }
+            }
+        }
+        let alive: Vec<usize> = (0..k).filter(|&j| counts[j] > 0).collect();
+        if alive.is_empty() {
+            break;
+        }
+        // Filter BOTH `active_ids`, `text_active`, AND `protos` by `alive`.
+        let new_k = alive.len();
+        let mut new_active_ids = Vec::with_capacity(new_k);
+        let mut new_text_active = Vec::with_capacity(new_k * d);
+        let mut new_protos = Vec::with_capacity(new_k * d);
+        for &old_j in &alive {
+            new_active_ids.push(active_ids[old_j]);
+            let txt = &text_active[old_j * d..(old_j + 1) * d];
+            new_text_active.extend_from_slice(txt);
+
+            let mut mu = mean_imgs[old_j * d..(old_j + 1) * d].to_vec();
+            let inv_n = 1.0 / (counts[old_j] as f32);
+            for x in &mut mu {
+                *x *= inv_n;
+            }
+            l2_norm_in_place(&mut mu);
+
+            let mut adapted = vec![0.0_f32; d];
+            for q in 0..d {
+                adapted[q] = txt[q] + cfg.alpha * mu[q];
+            }
+            l2_norm_in_place(&mut adapted);
+            new_protos.extend_from_slice(&adapted);
+        }
+        active_ids = new_active_ids;
+        text_active = new_text_active;
+        protos = new_protos;
+        k = new_k;
+
+        let iter_logits = cosine_logits(img_embs, &protos, t, k, d, cfg.logit_scale);
+        log_probs = log_softmax_rows(&iter_logits, t, k);
+        let (next_labels, next_mean_ln_p) = viterbi(&log_probs, t, k, switch_penalty);
+        labels = next_labels;
+        mean_ln_p = next_mean_ln_p;
+        let seg_count = labels_to_segments(&labels, &active_ids).len();
+        vod_debug_log(&format!(
+            "segment_vod_iter[{}]: active_k={k} segments={seg_count} mean_ln_p={mean_ln_p:.4}",
+            iter + 1
+        ));
+    }
+
+    // Step 4: ±1 frame boundary refinement and segment extraction.
+    refine_boundaries_one_step(&mut labels, &log_probs, k);
+    let segs = labels_to_segments(&labels, &active_ids);
+    let final_summary: Vec<String> = segs
+        .iter()
+        .map(|s| {
+            let name = class_names.get(s.class_idx).map_or("?", String::as_str);
+            format!("{name}[{}..{}]", s.start_frame, s.end_frame)
+        })
+        .collect();
+    vod_debug_log(&format!("segment_vod_final: segments={} [{}]", segs.len(), final_summary.join(", ")));
+    segs
+}
+
 /// Average a slice of equal-length embeddings element-wise and L2-normalize the result.
 pub fn average_l2_embeddings(embeds: &[Vec<f32>]) -> Option<Vec<f32>> {
     let dim = embeds.first()?.len();
@@ -1422,40 +2387,6 @@ fn is_game_category(title: &str) -> bool {
     !matches!(title, "Just Chatting" | "Reacting" | "Live Coding")
 }
 
-/// Select the top CLIP category only if it exceeds `min_score` and stands out above the mean score
-/// by at least `min_margin_over_mean` (preventing flat/collapsed scores from picking an arbitrary game).
-///
-/// Additionally, `"Reacting"` must clearly beat the top game category (by at least `0.025`) so a
-/// gameplay stream with a corner facecam or HUD is never misclassified as `"Reacting"`.
-pub fn select_clip_category_with_margin(
-    ranked: &[(&'static str, f32)],
-    min_score: f32,
-    min_margin_over_mean: f32,
-) -> Option<(&'static str, f32, f32)> {
-    let &(top_title, top_score) = ranked.first()?;
-    if !top_score.is_finite() || ranked.is_empty() {
-        return None;
-    }
-    let sum: f32 = ranked.iter().filter(|(_, s)| s.is_finite()).map(|(_, s)| *s).sum();
-    let mean = sum / ranked.len() as f32;
-    let margin = top_score - mean;
-
-    if top_title == "Reacting"
-        && let Some(&(game_title, game_score)) = ranked.iter().find(|(t, _)| is_game_category(t))
-    {
-        let game_margin = game_score - mean;
-        if game_score >= min_score && game_margin >= min_margin_over_mean && (top_score - game_score) < 0.025 {
-            return Some((game_title, game_score, game_margin));
-        }
-    }
-
-    if top_score >= min_score && margin >= min_margin_over_mean {
-        Some((top_title, top_score, margin))
-    } else {
-        None
-    }
-}
-
 /// Best-effort Windows native WinRT OCR (`Windows.Media.Ocr.OcrEngine`) on a single sampled frame
 /// to extract crisp HUD text (e.g. "Terrorists", "Los Santos", "Wasted", "Minions") when CLIP
 /// scores are close. Runs with `CREATE_NO_WINDOW` and degrades cleanly to `None`.
@@ -1520,142 +2451,412 @@ fn try_windows_ocr_frame(_path: &str, _media_sec: f64) -> Option<String> {
     None
 }
 
+/// Structured options for Stream VOD Chapterizer (`ai.vodChapters`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VodChaptersArgs {
+    pub split_clips: bool,
+    pub split_sub_chapters: bool,
+    pub sample_interval_sec: f64,
+    pub min_chapter_sec: f64,
+    pub min_match_sec: f64,
+    pub min_react_video_sec: f64,
+    pub ollama_url: String,
+    pub custom_games: Vec<String>,
+    #[serde(default)]
+    pub compute_device: crate::ai_models::AiExecutionMode,
+}
+
+impl Default for VodChaptersArgs {
+    fn default() -> Self {
+        Self {
+            split_clips: true,
+            split_sub_chapters: false,
+            sample_interval_sec: 0.0,
+            min_chapter_sec: 0.0,
+            min_match_sec: 90.0,
+            min_react_video_sec: 45.0,
+            ollama_url: String::new(),
+            custom_games: Vec::new(),
+            compute_device: crate::ai_models::AiExecutionMode::Auto,
+        }
+    }
+}
+
+/// Per-sample cue collected during VOD scanning to subdivide long gaming/reacting chapters
+/// into individual matches (`Match 1`, `Match 2`) or reaction videos (`Video 1`, `Video 2`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SampleSubCue {
+    pub time_sec: f64,
+    pub is_match_boundary_cue: bool,
+    pub react_title: Option<String>,
+    pub visual_jump: f32,
+}
+
+const LOBBY_MENU_PROMPTS: &[&str] = &[
+    "game main menu lobby matchmaking screen searching for match",
+    "victory defeat match end scoreboard post-game summary screen",
+    "game loading screen champion select warmup deploy screen",
+];
+
+/// Return `true` when OCR or transcript text contains a match/lobby/scoreboard boundary keyword.
+pub fn is_match_boundary_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.trim().is_empty() {
+        return false;
+    }
+    const CUES: &[&str] = &[
+        "victory",
+        "defeat",
+        "match found",
+        "searching for",
+        "loading",
+        "scoreboard",
+        "round 1",
+        "warmup",
+        "deploy",
+        "extraction",
+        "match complete",
+        "play again",
+        "champion select",
+    ];
+    CUES.iter().any(|kw| lower.contains(kw))
+}
+
+/// Extract a concise video/page title from Windows WinRT OCR text on a Reacting/browser frame,
+/// filtering out common browser UI chrome strings.
+pub fn extract_react_video_title_from_ocr(ocr_text: &str) -> Option<String> {
+    const NOISE: &[&str] = &[
+        "http",
+        "www.",
+        ".com",
+        "subscribe",
+        "subscribed",
+        "share",
+        "download",
+        "comments",
+        "recommended",
+        "shorts",
+        "home",
+        "library",
+        "history",
+        "sign in",
+        "search",
+        "skip ad",
+        "up next",
+        "autoplay",
+        "views",
+    ];
+    for line in ocr_text.lines() {
+        let cleaned: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let len = cleaned.chars().count();
+        if !(8..=90).contains(&len) {
+            continue;
+        }
+        let low = cleaned.to_ascii_lowercase();
+        if NOISE.iter().any(|n| low.contains(n)) {
+            continue;
+        }
+        let alpha_cnt = cleaned.chars().filter(|c| c.is_alphabetic()).count();
+        if alpha_cnt < 5 {
+            continue;
+        }
+        let short: String = cleaned.chars().take(32).collect();
+        return Some(short.trim().to_string());
+    }
+    None
+}
+
+/// Subdivide broad gaming and reacting chapters into numbered sub-chapters (`Match 1`, `Match 2`
+/// or `Video 1`, `Video 2`) while preserving single-match or short chapters untouched.
+pub fn subdivide_chapters_into_matches_and_reacts(
+    chapters: Vec<ChapterMarker>,
+    cues: &[SampleSubCue],
+    min_match_sec: f64,
+    min_react_video_sec: f64,
+) -> Vec<ChapterMarker> {
+    if chapters.is_empty() || cues.is_empty() {
+        return chapters;
+    }
+    let min_match = if min_match_sec.is_finite() { min_match_sec.max(30.0) } else { 90.0 };
+    let min_react = if min_react_video_sec.is_finite() { min_react_video_sec.max(20.0) } else { 45.0 };
+
+    let mut out = Vec::with_capacity(chapters.len());
+    for ch in chapters {
+        let s_sec = ch.start_ms as f64 / 1000.0;
+        let e_sec = ch.end_ms as f64 / 1000.0;
+        let dur = e_sec - s_sec;
+
+        if is_game_category(&ch.title) && dur >= min_match * 1.5 {
+            let mut splits = Vec::new();
+            let mut last_split = s_sec;
+            for cue in cues {
+                if cue.time_sec < s_sec + min_match || cue.time_sec > e_sec - min_match * 0.5 {
+                    continue;
+                }
+                if cue.is_match_boundary_cue && (cue.time_sec - last_split) >= min_match {
+                    splits.push(cue.time_sec);
+                    last_split = cue.time_sec;
+                }
+            }
+            if !splits.is_empty() {
+                let mut bounds = Vec::with_capacity(splits.len() + 2);
+                bounds.push(s_sec);
+                bounds.extend(splits);
+                bounds.push(e_sec);
+                for (m_idx, w) in bounds.windows(2).enumerate() {
+                    out.push(ChapterMarker {
+                        start_ms: (w[0].max(0.0) * 1000.0).round() as u64,
+                        end_ms: (w[1].max(w[0]) * 1000.0).round() as u64,
+                        title: format!("{} — Match {}", ch.title, m_idx + 1),
+                        color: String::new(),
+                    });
+                }
+                continue;
+            }
+        } else if matches!(ch.title.as_str(), "Reacting" | "Just Chatting") && dur >= min_react * 1.5 {
+            let mut splits: Vec<(f64, Option<String>)> = Vec::new();
+            let mut last_split = s_sec;
+            let mut first_title: Option<String> = cues
+                .iter()
+                .find(|c| c.time_sec >= s_sec && c.time_sec < s_sec + min_react && c.react_title.is_some())
+                .and_then(|c| c.react_title.clone());
+            let mut last_title = first_title.clone();
+
+            for cue in cues {
+                if cue.time_sec < s_sec + min_react || cue.time_sec > e_sec - min_react * 0.5 {
+                    continue;
+                }
+                let title_changed = match (&cue.react_title, &last_title) {
+                    (Some(cur), Some(prev)) => !cur.eq_ignore_ascii_case(prev),
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if (title_changed || cue.visual_jump >= 0.18) && (cue.time_sec - last_split) >= min_react {
+                    if first_title.is_none() && cue.react_title.is_some() {
+                        first_title = None;
+                    }
+                    splits.push((cue.time_sec, cue.react_title.clone()));
+                    last_split = cue.time_sec;
+                    if cue.react_title.is_some() {
+                        last_title = cue.react_title.clone();
+                    }
+                }
+            }
+            if !splits.is_empty() {
+                let mut segs: Vec<(f64, f64, Option<String>)> = Vec::with_capacity(splits.len() + 1);
+                let mut prev_t = s_sec;
+                let mut prev_lbl = first_title;
+                for (t_cut, next_lbl) in splits {
+                    segs.push((prev_t, t_cut, prev_lbl));
+                    prev_t = t_cut;
+                    prev_lbl = next_lbl;
+                }
+                segs.push((prev_t, e_sec, prev_lbl));
+                for (v_idx, (seg_s, seg_e, opt_title)) in segs.into_iter().enumerate() {
+                    let name = match opt_title {
+                        Some(t) if !t.trim().is_empty() => format!("{} — Video {} ({})", ch.title, v_idx + 1, t.trim()),
+                        _ => format!("{} — Video {}", ch.title, v_idx + 1),
+                    };
+                    out.push(ChapterMarker {
+                        start_ms: (seg_s.max(0.0) * 1000.0).round() as u64,
+                        end_ms: (seg_e.max(seg_s) * 1000.0).round() as u64,
+                        title: name,
+                        color: String::new(),
+                    });
+                }
+                continue;
+            }
+        }
+
+        out.push(ch);
+    }
+
+    out.truncate(MAX_CHAPTERS);
+    for (idx, ch) in out.iter_mut().enumerate() {
+        ch.color = CHAPTER_COLORS[idx % CHAPTER_COLORS.len()].name().to_string();
+    }
+    out
+}
+
+/// Raw per-frame CLIP observation for the 4-step [`segment_vod`] pipeline.
+#[derive(Default)]
+struct ClipSampleOutcome {
+    img_emb: Option<Vec<f32>>,
+    is_match_boundary_cue: bool,
+    react_title: Option<String>,
+    used_ocr: bool,
+}
+
 struct ClipZeroShotState {
     vision_path: std::path::PathBuf,
-    text_embeds: Vec<(&'static str, Vec<f32>)>,
+    compute_mode: crate::ai_models::AiExecutionMode,
+    text_embeds: Vec<(String, Vec<f32>)>,
+    lobby_embed: Option<Vec<f32>>,
 }
 
 impl ClipZeroShotState {
-    fn load(_prog: Option<&Progress>) -> Option<Self> {
-        vod_debug_log("clip_load: checking ClipVision, ClipText, and CLIP BPE tokenizer on disk");
-        let vision_path = crate::ai_models::detect_model(crate::ai_models::AiModelKind::ClipVision, None)?;
-        let text_path = crate::ai_models::detect_model(crate::ai_models::AiModelKind::ClipText, None)?;
+    fn load(
+        matcher: crate::vod_game_catalog::GameTitleMatcher,
+        include_lobby: bool,
+        compute_mode: crate::ai_models::AiExecutionMode,
+        prog: Option<&Progress>,
+    ) -> Result<Option<Self>> {
+        vod_debug_log(&format!(
+            "clip_load: checking ClipVision, ClipText, and CLIP BPE tokenizer on disk (compute={})",
+            compute_mode.as_id()
+        ));
+        let Some(vision_path) = crate::ai_models::detect_model(crate::ai_models::AiModelKind::ClipVision, None) else {
+            return Ok(None);
+        };
+        let Some(text_path) = crate::ai_models::detect_model(crate::ai_models::AiModelKind::ClipText, None) else {
+            return Ok(None);
+        };
         let tok_path = crate::ai_models::ensure_clip_tokenizer_downloaded(Some(&text_path));
         vod_debug_log(&format!(
-            "clip_load: vision={} text={} tokenizer={}",
+            "clip_load: vision={} text={} tokenizer={} dict_titles={}",
             vision_path.display(),
             text_path.display(),
-            tok_path.as_ref().map_or_else(|| "<missing>".into(), |p| p.display().to_string())
+            tok_path.as_ref().map_or_else(|| "<missing>".into(), |p| p.display().to_string()),
+            matcher.dictionary_title_count
         ));
+
+        if let Some(p) = prog {
+            *lock(&p.status) = format!("Warming up CLIP ({})…", compute_mode.label());
+        }
+        match crate::ai_models::prepare_clip_vision_session_for_mode(&vision_path, compute_mode) {
+            Ok(active_ep) => {
+                vod_debug_log(&format!("clip_load: vision session ready on {}", active_ep.as_id()));
+            }
+            Err(err) => {
+                vod_debug_log(&format!("clip_load: vision warmup failed ({err})"));
+                if compute_mode == crate::ai_models::AiExecutionMode::GpuDirectMl {
+                    return Err(bad("ai.vodChapters", err));
+                }
+                return Ok(None);
+            }
+        }
+
         let mut flat_prompts: Vec<&str> = Vec::new();
-        for &(_, prompts) in VOD_CATEGORY_ENSEMBLES {
-            flat_prompts.extend_from_slice(prompts);
+        for g in &matcher.visual_games {
+            for p in &g.prompts {
+                flat_prompts.push(p.as_str());
+            }
+        }
+        if include_lobby {
+            flat_prompts.extend_from_slice(LOBBY_MENU_PROMPTS);
         }
         vod_debug_log(&format!(
-            "clip_text_embed: running {} ensemble prompts across {} categories on CPUExecutionProvider",
+            "clip_text_embed: running {} ensemble prompts across {} visual games on CPUExecutionProvider",
             flat_prompts.len(),
-            VOD_CATEGORY_ENSEMBLES.len()
+            matcher.visual_games.len(),
         ));
-        let all_embeds = crate::ai_models::infer_clip_text_embeddings_onnx(&text_path, &flat_prompts)?;
+        let Some(all_embeds) = crate::ai_models::infer_clip_text_embeddings_onnx(&text_path, &flat_prompts) else {
+            return Ok(None);
+        };
         if all_embeds.len() != flat_prompts.len() || all_embeds.iter().any(|e| e.len() < 512) {
             vod_debug_log(&format!("clip_text_embed: invalid embeddings count={}", all_embeds.len()));
-            return None;
+            return Ok(None);
         }
-        let mut text_embeds = Vec::with_capacity(VOD_CATEGORY_ENSEMBLES.len());
+        let mut text_embeds = Vec::with_capacity(matcher.visual_games.len());
         let mut offset = 0usize;
-        for &(title, prompts) in VOD_CATEGORY_ENSEMBLES {
-            let slice = &all_embeds[offset..offset + prompts.len()];
-            offset += prompts.len();
-            let avg = average_l2_embeddings(slice)?;
-            text_embeds.push((title, avg));
+        for g in &matcher.visual_games {
+            if g.prompts.is_empty() {
+                continue;
+            }
+            let slice = &all_embeds[offset..offset + g.prompts.len()];
+            offset += g.prompts.len();
+            let Some(avg) = average_l2_embeddings(slice) else {
+                return Ok(None);
+            };
+            text_embeds.push((g.title.clone(), avg));
         }
+        let lobby_embed = if include_lobby {
+            let slice = &all_embeds[offset..offset + LOBBY_MENU_PROMPTS.len()];
+            average_l2_embeddings(slice)
+        } else {
+            None
+        };
         vod_debug_log(&format!(
             "clip_text_embed: ok categories={} dim={}",
             text_embeds.len(),
             text_embeds.first().map_or(0, |(_, e)| e.len())
         ));
-        Some(Self { vision_path, text_embeds })
+        Ok(Some(Self { vision_path, compute_mode, text_embeds, lobby_embed }))
     }
 
-    fn classify_rgba(
-        &self,
-        rgba: &[u8],
-        w: usize,
-        h: usize,
-        transcript_hint: &str,
-        ocr_source: Option<(&str, f64)>,
-        fallback_layout: VisualLayoutKind,
-    ) -> Option<String> {
-        let expected = w.checked_mul(h)?.checked_mul(4)?;
+    /// Embed an RGBA frame and score it against every category's text embedding.
+    fn embed_and_score(&self, rgba: &[u8], w: usize, h: usize) -> Option<(Vec<f32>, Vec<(String, f32)>)> {
+        let expected = w.checked_mul(h).and_then(|n| n.checked_mul(4))?;
         if w == 0 || h == 0 || rgba.len() != expected {
             vod_debug_log(&format!("clip_img_embed: skipped mismatched rgba len={} expected={expected} ({w}x{h})", rgba.len()));
             return None;
         }
-        vod_debug_log(&format!("clip_img_embed: running {w}x{h} frame on CPUExecutionProvider"));
-        let img_emb = crate::ai_models::infer_clip_image_embedding_onnx(&self.vision_path, rgba, w, h)?;
+        let img_emb = crate::ai_models::infer_clip_image_embedding_onnx_with_mode(&self.vision_path, rgba, w, h, self.compute_mode).ok()?;
         if img_emb.len() < 512 {
             vod_debug_log(&format!("clip_img_embed: invalid embedding len={}", img_emb.len()));
             return None;
         }
-        let mut scores: Vec<(&'static str, f32)> = self
+        let scores = self
             .text_embeds
             .iter()
-            .map(|(title, txt_emb)| (*title, crate::ai_models::cosine_similarity(&img_emb, txt_emb)))
+            .map(|(title, txt_emb)| (title.clone(), crate::ai_models::cosine_similarity(&img_emb, txt_emb)))
             .collect();
+        Some((img_emb, scores))
+    }
 
-        // Apply strong source-filename game hint boost when the replay file names a known game.
-        if let Some((path, _)) = ocr_source
-            && let Some((fname_title, boost)) = filename_game_hint(path)
+    /// Flatten L2-normalized prompt-ensembled text prototypes into `(protos_flat, class_names, dim)`.
+    fn flat_text_protos(&self) -> (Vec<f32>, Vec<String>, usize) {
+        let Some(dim) = self.text_embeds.first().map(|(_, e)| e.len()).filter(|&d| d > 0) else {
+            return (Vec::new(), Vec::new(), 0);
+        };
+        let mut protos = Vec::with_capacity(self.text_embeds.len() * dim);
+        let mut names = Vec::with_capacity(self.text_embeds.len());
+        for (title, emb) in &self.text_embeds {
+            if emb.len() == dim {
+                protos.extend_from_slice(emb);
+                names.push(title.clone());
+            }
+        }
+        (protos, names, dim)
+    }
+
+    /// Observe one sampled frame: L2-normalized CLIP image embedding (for whole-VOD [`segment_vod`])
+    /// plus optional sub-chapter cues (`lobby_embed` / throttled OCR). Zero filename score bonuses.
+    fn classify_rgba(&self, rgba: &[u8], w: usize, h: usize, transcript_hint: &str, ocr_source: Option<(&str, f64, bool)>, allow_ocr: bool) -> ClipSampleOutcome {
+        let mut out = ClipSampleOutcome {
+            is_match_boundary_cue: is_match_boundary_text(transcript_hint),
+            ..ClipSampleOutcome::default()
+        };
+        let Some((img_emb, full_scores)) = self.embed_and_score(rgba, w, h) else {
+            return out;
+        };
+
+        if let Some(ref lobby_emb) = self.lobby_embed {
+            let lobby_sim = crate::ai_models::cosine_similarity(&img_emb, lobby_emb);
+            let best_raw = full_scores.iter().map(|(_, s)| *s).fold(0.0_f32, f32::max);
+            if lobby_sim > best_raw + 0.015 {
+                out.is_match_boundary_cue = true;
+            }
+        }
+
+        // Sub-chapter OCR (only when `split_sub_chapters` is enabled & allowed by cooldown).
+        let want_sub_ocr = self.lobby_embed.is_some();
+        if allow_ocr
+            && want_sub_ocr
+            && let Some((path, media_sec, _)) = ocr_source
         {
-            vod_debug_log(&format!("clip_filename_hint: matched={fname_title} (+{boost:.2})"));
-            for (title, score) in &mut scores {
-                if *title == fname_title {
-                    *score += boost;
+            out.used_ocr = true;
+            if let Some(ocr_text) = try_windows_ocr_frame(path, media_sec) {
+                if is_match_boundary_text(&ocr_text) {
+                    out.is_match_boundary_cue = true;
                 }
+                out.react_title = extract_react_video_title_from_ocr(&ocr_text);
             }
         }
 
-        // Apply fast Whisper transcript game-keyword cue boost when present.
-        if let Some((cue_title, boost)) = hud_text_cue_boost(transcript_hint) {
-            for (title, score) in &mut scores {
-                if *title == cue_title {
-                    *score += boost * 0.75;
-                }
-            }
-        }
-
-        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-        // When top-2 CLIP scores are close, run fast Windows native OCR on the sampled frame for HUD cues.
-        let top1_top2_gap = scores.first().map_or(0.0, |x| x.1) - scores.get(1).map_or(0.0, |x| x.1);
-        if top1_top2_gap < 0.035
-            && let Some((path, media_sec)) = ocr_source
-            && let Some(ocr_text) = try_windows_ocr_frame(path, media_sec)
-            && let Some((ocr_title, boost)) = hud_text_cue_boost(&ocr_text)
-        {
-            vod_debug_log(&format!("clip_hud_ocr: matched={ocr_title} (+{boost:.2})"));
-            for (title, score) in &mut scores {
-                if *title == ocr_title {
-                    *score += boost;
-                }
-            }
-            scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-        }
-
-        let top3: Vec<String> = scores.iter().take(3).map(|(t, s)| format!("{t}={s:.4}")).collect();
-        let mean = if scores.is_empty() { 0.0 } else { scores.iter().map(|(_, s)| *s).sum::<f32>() / scores.len() as f32 };
-        let margin = scores.first().map_or(0.0, |x| x.1) - mean;
-        vod_debug_log(&format!("clip_img_embed: top3=[{}] mean={mean:.4} margin={margin:.4}", top3.join(", ")));
-
-        if let Some((title, _, _)) = select_clip_category_with_margin(&scores, 0.16, 0.020) {
-            Some(title.to_string())
-        } else {
-            // Never let the generic DesktopReact ("Reacting") layout fallback override a frame when
-            // a game category ranked #1 in CLIP with positive margin over the mean.
-            let fallback = if let Some(&(top_title, top_score)) = scores.first()
-                && is_game_category(top_title)
-                && top_score >= 0.16
-                && (top_score - mean) > 0.005
-            {
-                top_title.to_string()
-            } else if fallback_layout == VisualLayoutKind::DesktopReact {
-                "Gameplay".to_string()
-            } else {
-                fallback_layout.default_title().to_string()
-            };
-            vod_debug_log(&format!("clip_img_embed: flat confidence (margin={margin:.4}), fallback={fallback}"));
-            Some(fallback)
-        }
+        out.img_emb = Some(img_emb);
+        out
     }
 }
 
@@ -1684,6 +2885,7 @@ fn sample_clip_rgba_at(c: &SampleSourceClip, t: f64) -> Option<(Vec<u8>, usize, 
     .flatten()
 }
 
+#[cfg(test)]
 fn analyze_vod_chapters(
     tracks: Vec<Vec<SampleSourceClip>>,
     total_duration_sec: f64,
@@ -1693,21 +2895,31 @@ fn analyze_vod_chapters(
     ollama_url: String,
     prog: Option<&Progress>,
 ) -> Result<(Vec<ChapterMarker>, bool)> {
+    let args = VodChaptersArgs {
+        sample_interval_sec,
+        min_chapter_sec,
+        ollama_url,
+        ..Default::default()
+    };
+    analyze_vod_chapters_with_args(tracks, total_duration_sec, transcript, args, prog)
+}
+
+fn analyze_vod_chapters_with_args(
+    tracks: Vec<Vec<SampleSourceClip>>,
+    total_duration_sec: f64,
+    transcript: Vec<(f64, f64, String)>,
+    args: VodChaptersArgs,
+    prog: Option<&Progress>,
+) -> Result<(Vec<ChapterMarker>, bool)> {
     check_cancelled(prog)?;
     if !total_duration_sec.is_finite() || total_duration_sec <= 0.1 || tracks.iter().all(Vec::is_empty) {
         return Err(bad("ai.vodChapters", "Add a video clip to the timeline before chapterizing"));
     }
 
     let max_seg_dur = transcript.iter().map(|(s, e, _)| (e - s).max(0.0)).fold(0.0_f64, f64::max);
-    let explicit_interval = (sample_interval_sec.is_finite() && sample_interval_sec >= 0.5).then_some(sample_interval_sec);
-    let adaptive_min_chapter = if total_duration_sec <= 120.0 {
-        5.0
-    } else if total_duration_sec <= 900.0 {
-        15.0
-    } else {
-        DEFAULT_MIN_CHAPTER_SEC
-    };
-    let safe_min_chapter = if min_chapter_sec.is_finite() && min_chapter_sec >= 1.0 { min_chapter_sec } else { adaptive_min_chapter };
+    let explicit_interval = (args.sample_interval_sec.is_finite() && args.sample_interval_sec >= 0.5).then_some(args.sample_interval_sec);
+    let adaptive_min_chapter = adaptive_min_chapter_sec(total_duration_sec);
+    let safe_min_chapter = if args.min_chapter_sec.is_finite() && args.min_chapter_sec >= 1.0 { args.min_chapter_sec } else { adaptive_min_chapter };
 
     let clip_spans: Vec<(f64, f64)> = tracks.iter().flat_map(|tr| tr.iter()).map(|c| (c.timeline_start, c.timeline_end)).collect();
     let mut clip_boundaries_sec: Vec<f64> =
@@ -1720,21 +2932,48 @@ fn analyze_vod_chapters(
     let step = explicit_interval.unwrap_or_else(|| adaptive_sample_interval_sec(total_duration_sec));
     let mut signatures = Vec::with_capacity(total_steps);
     let mut sample_times = Vec::with_capacity(total_steps);
-    let mut vision_preds: Vec<Option<String>> = Vec::with_capacity(total_steps);
+    let mut fallback_preds: Vec<Option<String>> = Vec::with_capacity(total_steps);
+    let mut clip_img_embs: Vec<f32> = Vec::new();
+    let mut clip_emb_times: Vec<f64> = Vec::with_capacity(total_steps);
+    let mut clip_emb_dim: usize = 0;
+    let mut sub_cues: Vec<SampleSubCue> = Vec::with_capacity(total_steps);
 
-    let clip_state = ClipZeroShotState::load(prog);
-    let use_ollama_vision = clip_state.is_none() && !ollama_url.trim().is_empty();
+    // Use filename keywords strictly to ensure candidate titles exist in the evaluation catalog
+    // (zero numeric per-frame score bonuses!).
+    let base_matcher = crate::vod_game_catalog::GameTitleMatcher::load_default(&args.custom_games);
+    let mut catalog_candidates: Vec<String> = args.custom_games.clone();
+    for tr in &tracks {
+        for c in tr {
+            if let Some(ref path) = c.file_path {
+                for title in base_matcher.filename_candidate_titles(path) {
+                    if !catalog_candidates.iter().any(|g| g.eq_ignore_ascii_case(&title)) {
+                        catalog_candidates.push(title);
+                    }
+                }
+            }
+        }
+    }
+    let matcher = if catalog_candidates.len() == args.custom_games.len() {
+        base_matcher
+    } else {
+        crate::vod_game_catalog::GameTitleMatcher::load_default(&catalog_candidates)
+    };
+    let clip_state = ClipZeroShotState::load(matcher.clone(), args.split_sub_chapters, args.compute_device, prog)?;
+    let use_ollama_vision = clip_state.is_none() && !args.ollama_url.trim().is_empty();
     let mut ollama_vision_hits = 0usize;
+    let is_long_vod = total_duration_sec > 900.0;
+    let ocr_cooldown_sec = if args.split_sub_chapters { 90.0 } else { 300.0 };
+    let mut last_ocr_sec = f64::NEG_INFINITY;
+    let mut ocr_probes_used = 0usize;
+    let mut processed_steps = 0usize;
 
-    for (idx, t) in planned_times.into_iter().enumerate() {
-        check_cancelled(prog)?;
-        let active_clip = find_active_clip(&tracks, t);
+    let mut process_sample = |t: f64, active_clip: Option<&SampleSourceClip>, sampled_frame: Option<(&[u8], usize, usize)>| {
         let clip_file_path = active_clip.and_then(|c| c.file_path.as_deref());
-        let sampled_frame = active_clip.and_then(|c| sample_clip_rgba_at(c, t));
         let mut sig = match sampled_frame {
-            Some((ref rgba, fw, fh)) => classify_frame_rgba(rgba, fw, fh, t),
+            Some((rgba, fw, fh)) => classify_frame_rgba(rgba, fw, fh, t),
             None => neutral_signature(t),
         };
+        let visual_jump = signatures.last().map_or(0.0, |prev| signature_l1_distance(prev, &sig));
         let win_snippet = if transcript.is_empty() {
             String::new()
         } else {
@@ -1747,61 +2986,210 @@ fn analyze_vod_chapters(
             }
             s
         };
+        let clip_dur_sec = active_clip.map_or(0.0, |c| (c.timeline_end - c.timeline_start).max(0.0));
+        let is_short_clip_for_filename = clip_dur_sec <= 900.0;
         let ocr_source = active_clip.and_then(|c| {
             let path = c.file_path.as_deref()?;
             let speed = if c.speed.is_finite() { c.speed.abs().max(0.01) } else { 1.0 };
             let source_in = if c.source_in.is_finite() { c.source_in.max(0.0) } else { 0.0 };
-            let media_sec = (source_in + (t - c.timeline_start).max(0.0) * speed).max(0.0);
-            Some((path, media_sec))
+            let offset_in_clip = (t - c.timeline_start).max(0.0);
+            let media_sec = (source_in + offset_in_clip * speed).max(0.0);
+            let is_clip_start = offset_in_clip <= 1.5;
+            Some((path, media_sec, is_clip_start))
         });
-        let vision_label = if let Some((ref rgba, fw, fh)) = sampled_frame {
-            if let Some(ref clip) = clip_state {
-                clip.classify_rgba(rgba, fw, fh, &win_snippet, ocr_source, sig.layout)
-            } else if use_ollama_vision {
-                let hit = try_classify_frame_ollama_vision(&ollama_url, rgba, fw, fh);
+        let allow_ocr = if !is_long_vod {
+            true
+        } else {
+            let is_start = ocr_source.is_some_and(|(_, _, s)| s);
+            ocr_probes_used < 24 && (is_start || (t - last_ocr_sec) >= ocr_cooldown_sec)
+        };
+        let mut fallback_label: Option<String> = None;
+        let mut is_match_cue = is_match_boundary_text(&win_snippet);
+        let mut react_title = None;
+        match (sampled_frame, clip_state.as_ref()) {
+            (Some((rgba, fw, fh)), Some(clip)) => {
+                let outcome = clip.classify_rgba(rgba, fw, fh, &win_snippet, ocr_source, allow_ocr);
+                if outcome.used_ocr {
+                    last_ocr_sec = t;
+                    ocr_probes_used += 1;
+                }
+                if let Some(emb) = outcome.img_emb {
+                    if clip_emb_dim == 0 {
+                        clip_emb_dim = emb.len();
+                    }
+                    if emb.len() == clip_emb_dim {
+                        clip_img_embs.extend_from_slice(&emb);
+                        clip_emb_times.push(t);
+                    }
+                }
+                is_match_cue = outcome.is_match_boundary_cue;
+                react_title = outcome.react_title;
+            }
+            (Some((rgba, fw, fh)), None) if use_ollama_vision => {
+                let hit = try_classify_frame_ollama_vision(&args.ollama_url, rgba, fw, fh);
                 if hit.is_some() {
                     ollama_vision_hits += 1;
                 }
-                hit.or_else(|| clip_file_path.and_then(filename_game_hint).map(|(g, _)| g.to_string()))
-            } else {
-                clip_file_path
-                    .and_then(filename_game_hint)
-                    .or_else(|| hud_text_cue_boost(&win_snippet))
-                    .map(|(g, _)| g.to_string())
+                fallback_label = hit.or_else(|| {
+                    is_short_clip_for_filename
+                        .then(|| clip_file_path.and_then(|p| matcher.match_filename(p)).map(|(g, _)| g))
+                        .flatten()
+                });
             }
-        } else {
-            clip_file_path
-                .and_then(filename_game_hint)
-                .or_else(|| hud_text_cue_boost(&win_snippet))
-                .map(|(g, _)| g.to_string())
-        };
+            _ => {
+                fallback_label = is_short_clip_for_filename
+                    .then(|| clip_file_path.and_then(|p| matcher.match_filename(p)))
+                    .flatten()
+                    .or_else(|| matcher.match_ocr_or_transcript(&win_snippet))
+                    .map(|(g, _)| g);
+            }
+        }
         signatures.push(sig);
         sample_times.push(t);
-        vision_preds.push(vision_label);
+        fallback_preds.push(fallback_label);
+        sub_cues.push(SampleSubCue { time_sec: t, is_match_boundary_cue: is_match_cue, react_title, visual_jump });
+        processed_steps += 1;
         if let Some(p) = prog {
-            let pct = (((idx + 1) as f64 / total_steps as f64) * 85.0) as u64;
+            let pct = ((processed_steps as f64 / total_steps as f64) * 85.0) as u64;
             p.done.store(pct.min(85), Ordering::Relaxed);
-            *lock(&p.status) = format!("Scanning VOD vision ({}/{total_steps})…", idx + 1);
+            *lock(&p.status) = format!("Scanning VOD vision ({processed_steps}/{total_steps})…");
+        }
+    };
+
+    // Group consecutive planned timestamps belonging to the same long file-backed clip so each
+    // multi-minute/multi-hour clip streams through a SINGLE `ffmpeg fps=1/<step>` pipe instead of
+    // spawning hundreds of per-timestamp `ffmpeg -ss` processes.
+    let mut cursor = 0usize;
+    while cursor < planned_times.len() {
+        check_cancelled(prog)?;
+        let t0 = planned_times[cursor];
+        let first_clip = find_active_clip(&tracks, t0);
+        let first_ptr = first_clip.map(std::ptr::from_ref);
+        let mut run_end = cursor + 1;
+        while run_end < planned_times.len() && find_active_clip(&tracks, planned_times[run_end]).map(std::ptr::from_ref) == first_ptr {
+            run_end += 1;
+        }
+        let run_len = run_end - cursor;
+
+        let mut streamed_ok = false;
+        if run_len >= 4
+            && let Some(clip) = first_clip
+            && let Some(ref path) = clip.file_path
+            && std::path::Path::new(path).is_file()
+        {
+            let speed = if clip.speed.is_finite() { clip.speed.abs().max(0.01) } else { 1.0 };
+            let source_in = if clip.source_in.is_finite() { clip.source_in.max(0.0) } else { 0.0 };
+            let span_start = planned_times[cursor];
+            let span_end = clip.timeline_end.min(total_duration_sec);
+            let span_dur = (span_end - span_start).max(0.1);
+            let start_media_sec = (source_in + (span_start - clip.timeline_start).max(0.0) * speed).max(0.0);
+            let media_dur_sec = (span_dur * speed).max(0.1);
+            let media_step_sec = (step * speed).max(0.25);
+            let max_frames = ((span_dur / step).ceil() as usize + 2).min(MAX_SAMPLES);
+            let streamed = stream_clip_frames_ffmpeg_rgba(path, start_media_sec, media_dur_sec, media_step_sec, max_frames, prog, |frame_idx, rgba, fw, fh| {
+                let t = (span_start + (frame_idx as f64) * step).min(span_end);
+                process_sample(t, Some(clip), Some((rgba, fw, fh)));
+                Ok(())
+            })?;
+            streamed_ok = streamed > 0;
+        }
+
+        if !streamed_ok {
+            for &t in &planned_times[cursor..run_end] {
+                check_cancelled(prog)?;
+                let sampled_frame = first_clip.and_then(|c| sample_clip_rgba_at(c, t));
+                process_sample(
+                    t,
+                    first_clip,
+                    sampled_frame.as_ref().map(|(buf, fw, fh)| (buf.as_slice(), *fw, *fh)),
+                );
+            }
+        }
+        cursor = run_end;
+    }
+
+    // 4-Step VOD Segmentation Pipeline (Saerens EM + Viterbi + Online Prototype Adaptation).
+    if let Some(ref clip) = clip_state
+        && !clip_emb_times.is_empty()
+        && clip_emb_dim > 0
+    {
+        let (text_protos, class_names, proto_dim) = clip.flat_text_protos();
+        if proto_dim == clip_emb_dim && !class_names.is_empty() {
+            let t_emb = clip_emb_times.len();
+            let c_cnt = class_names.len();
+            let segs = segment_vod(
+                &clip_img_embs,
+                &text_protos,
+                &class_names,
+                t_emb,
+                c_cnt,
+                proto_dim,
+                step,
+                total_duration_sec,
+                &SegmentVodConfig::default(),
+            );
+            let mut vision_chapters: Vec<ChapterMarker> = segs
+                .into_iter()
+                .take(MAX_CHAPTERS)
+                .enumerate()
+                .filter_map(|(idx, seg)| {
+                    let title = class_names.get(seg.class_idx)?.clone();
+                    let raw_start = if idx == 0 {
+                        0.0
+                    } else {
+                        let t_cur = clip_emb_times.get(seg.start_frame).copied().unwrap_or(0.0);
+                        let t_prev = seg.start_frame.checked_sub(1).and_then(|p| clip_emb_times.get(p).copied()).unwrap_or(0.0);
+                        clip_boundaries_sec
+                            .iter()
+                            .copied()
+                            .find(|&b| b > t_prev + 1e-4 && b <= t_cur + 0.5)
+                            .unwrap_or(t_cur)
+                    };
+                    let color = CHAPTER_COLORS[idx % CHAPTER_COLORS.len()];
+                    Some(ChapterMarker {
+                        start_ms: (raw_start.max(0.0) * 1000.0).round() as u64,
+                        end_ms: (total_duration_sec.max(raw_start) * 1000.0).round() as u64,
+                        title,
+                        color: color.name().to_string(),
+                    })
+                })
+                .collect();
+            for i in 0..vision_chapters.len().saturating_sub(1) {
+                vision_chapters[i].end_ms = vision_chapters[i + 1].start_ms;
+            }
+            if args.split_sub_chapters {
+                vision_chapters = subdivide_chapters_into_matches_and_reacts(vision_chapters, &sub_cues, args.min_match_sec, args.min_react_video_sec);
+            }
+            if !vision_chapters.is_empty() {
+                vod_debug_log(&format!("chapter_merge: segment_vod chapters={}", vision_chapters.len()));
+                if let Some(p) = prog {
+                    p.done.store(100, Ordering::Relaxed);
+                }
+                return Ok((vision_chapters, false));
+            }
         }
     }
 
     vod_debug_log(&format!(
-        "chapter_merge: samples={} vision_hits={} clip_boundaries={:?}",
+        "chapter_merge: samples={} fallback_hits={} clip_boundaries={:?}",
         sample_times.len(),
-        vision_preds.iter().filter(|p| p.is_some()).count(),
+        fallback_preds.iter().filter(|p| p.is_some()).count(),
         clip_boundaries_sec
     ));
-    if vision_preds.iter().any(Option::is_some) {
-        let smoothed = smooth_category_predictions_with_boundaries(&sample_times, &vision_preds, &clip_boundaries_sec);
-        let vision_chapters = chapters_from_vision_predictions_with_boundaries(
+    if fallback_preds.iter().any(Option::is_some) {
+        let smoothed = smooth_category_predictions_with_boundaries(&sample_times, &fallback_preds, &clip_boundaries_sec);
+        let mut vision_chapters = chapters_from_vision_predictions_with_boundaries(
             &sample_times,
             &smoothed,
             total_duration_sec,
             safe_min_chapter,
             &clip_boundaries_sec,
         );
+        if args.split_sub_chapters {
+            vision_chapters = subdivide_chapters_into_matches_and_reacts(vision_chapters, &sub_cues, args.min_match_sec, args.min_react_video_sec);
+        }
         if !vision_chapters.is_empty() {
-            vod_debug_log(&format!("chapter_merge: vision chapters={}", vision_chapters.len()));
+            vod_debug_log(&format!("chapter_merge: fallback chapters={}", vision_chapters.len()));
             if let Some(p) = prog {
                 p.done.store(100, Ordering::Relaxed);
             }
@@ -1818,7 +3206,7 @@ fn analyze_vod_chapters(
         *lock(&p.status) = "Classifying stream chapters…".into();
     }
 
-    if let Some(llm_chapters) = try_detect_chapters_with_ollama(&ollama_url, &transcript, &visual_boundaries_ms, total_duration_ms) {
+    if let Some(llm_chapters) = try_detect_chapters_with_ollama(&args.ollama_url, &transcript, &visual_boundaries_ms, total_duration_ms) {
         if let Some(p) = prog {
             p.done.store(100, Ordering::Relaxed);
         }
@@ -1834,9 +3222,9 @@ fn analyze_vod_chapters(
         })
         .collect();
 
-    let used_ollama = try_refine_titles_with_ollama(&ollama_url, &mut drafts);
+    let used_ollama = try_refine_titles_with_ollama(&args.ollama_url, &mut drafts);
 
-    let chapters = drafts
+    let mut chapters: Vec<ChapterMarker> = drafts
         .into_iter()
         .enumerate()
         .map(|(i, (s, e, _, title, _))| {
@@ -1844,6 +3232,9 @@ fn analyze_vod_chapters(
             ChapterMarker { start_ms: (s.max(0.0) * 1000.0).round() as u64, end_ms: (e.max(s) * 1000.0).round() as u64, title, color: color.name().to_string() }
         })
         .collect();
+    if args.split_sub_chapters {
+        chapters = subdivide_chapters_into_matches_and_reacts(chapters, &sub_cues, args.min_match_sec, args.min_react_video_sec);
+    }
 
     if let Some(p) = prog {
         p.done.store(100, Ordering::Relaxed);
@@ -1938,10 +3329,23 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let split_clips = bool_p(p, "splitClips").unwrap_or(true);
-    // 0.0 signals adaptive sampling cadence & adaptive min-chapter duration based on timeline length.
-    let sample_interval_sec = p.get("sampleIntervalSeconds").and_then(Value::as_f64).unwrap_or(0.0);
-    let min_chapter_sec = p.get("minChapterSeconds").and_then(Value::as_f64).unwrap_or(0.0);
-    let ollama_url = str_p(p, "ollamaUrl").unwrap_or("").to_string();
+    let compute_device = match str_p(p, "computeDevice") {
+        Some(raw) if !raw.trim().is_empty() => crate::ai_models::AiExecutionMode::from_str_param(raw)
+            .ok_or_else(|| bad("ai.vodChapters", format!("Invalid computeDevice '{raw}'; expected 'auto', 'gpu', or 'cpu'")))?,
+        _ => crate::ai_models::AiExecutionMode::Auto,
+    };
+    let args = VodChaptersArgs {
+        split_clips,
+        split_sub_chapters: bool_p(p, "splitSubChapters").unwrap_or(false),
+        // 0.0 signals adaptive sampling cadence & adaptive min-chapter duration based on timeline length.
+        sample_interval_sec: p.get("sampleIntervalSeconds").and_then(Value::as_f64).unwrap_or(0.0),
+        min_chapter_sec: p.get("minChapterSeconds").and_then(Value::as_f64).unwrap_or(0.0),
+        min_match_sec: p.get("minMatchSeconds").and_then(Value::as_f64).unwrap_or(90.0),
+        min_react_video_sec: p.get("minReactVideoSeconds").and_then(Value::as_f64).unwrap_or(45.0),
+        ollama_url: str_p(p, "ollamaUrl").unwrap_or("").to_string(),
+        custom_games: crate::vod_game_catalog::parse_custom_game_hints(str_p(p, "customGames").unwrap_or("")),
+        compute_device,
+    };
     let wait = bool_p(p, "wait").unwrap_or(false);
 
     let provider = s.media.provider(s.project.clone(), s.services.clone()).own_sources();
@@ -2004,7 +3408,7 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     if wait {
-        let (chapters, used_ollama) = analyze_vod_chapters(track_clips, total_dur, transcript, sample_interval_sec, min_chapter_sec, ollama_url, None)?;
+        let (chapters, used_ollama) = analyze_vod_chapters_with_args(track_clips, total_dur, transcript, args, None)?;
         let rep = apply_vod_chapters(s, seq_id, split_clips, chapters, used_ollama)?;
         return Ok(serde_json::to_value(rep).unwrap_or(Value::Null));
     }
@@ -2029,7 +3433,7 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let result_bg = result.clone();
     let run = crate::export_tools::guard_job(prog_bg.clone(), result_bg.clone(), move || {
         let t0 = web_time::Instant::now();
-        let rep = match analyze_vod_chapters(track_clips, total_dur, transcript, sample_interval_sec, min_chapter_sec, ollama_url, Some(&prog_bg)) {
+        let rep = match analyze_vod_chapters_with_args(track_clips, total_dur, transcript, args, Some(&prog_bg)) {
             Ok((chapters, used_ollama)) => {
                 let n = chapters.len() as u64;
                 *lock(&slot) = Some((chapters, used_ollama));
@@ -2085,6 +3489,411 @@ pub fn poll(s: &mut Session) {
     }
 }
 
+/// Default output folder for batch chapter exports (`<first_source_clip_dir>/Orpheus_Chapters/`).
+pub fn default_chapter_export_dir(s: &Session) -> std::path::PathBuf {
+    if let Some(seq) = s.active_sequence() {
+        for tr in &seq.video_tracks {
+            for it in &tr.items {
+                if let Some(pi) = s.project.item(it.item)
+                    && let filmcraft_project::ItemKind::Media(mc) = &pi.kind
+                    && let filmcraft_project::MediaRef::File { path } = &mc.media
+                    && let Ok(resolved) = s.media.follow(path)
+                    && let Some(parent) = std::path::Path::new(&resolved).parent()
+                {
+                    return parent.join("Orpheus_Chapters");
+                }
+            }
+        }
+    }
+    crate::autosave::default_data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Orpheus_Chapters")
+}
+
+/// Clone `project` and trim `seq_id` to `[start_sec, end_sec]` shifted to `00:00:00` for per-chapter
+/// Premiere / DaVinci Resolve XML export.
+pub fn build_trimmed_chapter_project(
+    project: &filmcraft_project::Project,
+    seq_id: ItemId,
+    chapter_title: &str,
+    start_sec: f64,
+    end_sec: f64,
+) -> Option<filmcraft_project::Project> {
+    if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec + 0.05 {
+        return None;
+    }
+    let mut cloned = project.clone();
+    if !chapter_title.trim().is_empty()
+        && let Some(pi) = cloned.item_mut(seq_id)
+    {
+        pi.name = chapter_title.trim().chars().take(80).collect();
+    }
+    let seq = cloned.sequence_mut(seq_id)?;
+    let start_t = Tick::from_seconds_f64(start_sec.max(0.0));
+    let end_t = Tick::from_seconds_f64(end_sec.max(start_sec));
+    let trim_track = |tr: &mut filmcraft_project::Track| {
+        let mut kept = Vec::new();
+        for mut it in std::mem::take(&mut tr.items) {
+            let it_end = it.end();
+            if it_end <= start_t || it.start >= end_t {
+                continue;
+            }
+            let clip_s = it.start.max(start_t);
+            let clip_e = it_end.min(end_t);
+            if clip_e <= clip_s {
+                continue;
+            }
+            let trim_head = Tick(clip_s.0.saturating_sub(it.start.0));
+            if trim_head > Tick::ZERO {
+                let speed = if it.speed.is_finite() { it.speed.abs().max(0.01) } else { 1.0 };
+                let src_advance = Tick::from_seconds_f64(trim_head.seconds() * speed);
+                it.source_in = Tick(it.source_in.0.saturating_add(src_advance.0));
+            }
+            it.start = Tick(clip_s.0.saturating_sub(start_t.0));
+            it.duration = Tick(clip_e.0.saturating_sub(clip_s.0));
+            kept.push(it);
+        }
+        tr.items = kept;
+    };
+    for tr in &mut seq.video_tracks {
+        trim_track(tr);
+    }
+    for tr in &mut seq.audio_tracks {
+        trim_track(tr);
+    }
+    seq.markers.retain_mut(|m| {
+        if m.start < start_t || m.start >= end_t {
+            return false;
+        }
+        m.start = Tick(m.start.0.saturating_sub(start_t.0));
+        let max_dur = Tick(end_t.0.saturating_sub(start_t.0).saturating_sub(m.start.0));
+        if m.duration > max_dur {
+            m.duration = max_dur;
+        }
+        true
+    });
+    for ct in &mut seq.caption_tracks {
+        ct.captions.retain_mut(|cap| {
+            let cap_end = cap.end();
+            if cap_end <= start_t || cap.start >= end_t {
+                return false;
+            }
+            let cs = cap.start.max(start_t);
+            let ce = cap_end.min(end_t);
+            cap.start = Tick(cs.0.saturating_sub(start_t.0));
+            cap.duration = Tick(ce.0.saturating_sub(cs.0));
+            true
+        });
+    }
+    Some(cloned)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_ffmpeg_silent(args: &[String]) -> std::result::Result<(), String> {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| format!("ffmpeg failed to launch: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() { format!("ffmpeg exited with {}", out.status) } else { stderr })
+    }
+}
+
+/// Export a single chapter's media segments to `out_path` via lossless FFmpeg stream copy (`-c copy`)
+/// for single-clip chapters, or fast re-encode fallback when spanning multiple stitched clips.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_chapter_lossless_mp4(segments: &[(String, f64, f64)], out_path: &std::path::Path) -> std::result::Result<(), String> {
+    if segments.is_empty() {
+        return Err("No source video media overlaps this chapter".into());
+    }
+    let out_str = out_path.to_string_lossy().into_owned();
+    if segments.len() == 1 {
+        let (ref src, s_in, s_out) = segments[0];
+        let args = vec![
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-ss".into(),
+            format!("{:.3}", s_in.max(0.0)),
+            "-to".into(),
+            format!("{:.3}", s_out.max(s_in + 0.05)),
+            "-i".into(),
+            src.clone(),
+            "-c".into(),
+            "copy".into(),
+            "-avoid_negative_ts".into(),
+            "make_zero".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            out_str,
+        ];
+        return run_ffmpeg_silent(&args);
+    }
+
+    // Multi-clip chapter: trim each segment into temp files, then try lossless concat with fast libx264 fallback.
+    let tmp_dir = std::env::temp_dir().join(format!("orpheus_ch_export_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut part_paths = Vec::with_capacity(segments.len());
+    let mut list_body = String::new();
+    for (idx, (src, s_in, s_out)) in segments.iter().enumerate() {
+        let part = tmp_dir.join(format!("part_{idx:03}.mp4"));
+        let part_str = part.to_string_lossy().into_owned();
+        let args = vec![
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-ss".into(),
+            format!("{:.3}", s_in.max(0.0)),
+            "-to".into(),
+            format!("{:.3}", s_out.max(*s_in + 0.05)),
+            "-i".into(),
+            src.clone(),
+            "-c".into(),
+            "copy".into(),
+            "-avoid_negative_ts".into(),
+            "make_zero".into(),
+            part_str.clone(),
+        ];
+        if run_ffmpeg_silent(&args).is_ok() && part.is_file() {
+            let escaped = part_str.replace('\\', "/").replace('\'', "'\\''");
+            list_body.push_str(&format!("file '{escaped}'\n"));
+            part_paths.push(part);
+        }
+    }
+    let list_path = tmp_dir.join("concat.txt");
+    let _ = std::fs::write(&list_path, list_body);
+    let list_str = list_path.to_string_lossy().into_owned();
+
+    let copy_args = vec![
+        "-v".into(),
+        "error".into(),
+        "-y".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list_str.clone(),
+        "-c".into(),
+        "copy".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        out_str.clone(),
+    ];
+    let res = run_ffmpeg_silent(&copy_args).or_else(|_| {
+        let encode_args = vec![
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-f".into(),
+            "concat".into(),
+            "-safe".into(),
+            "0".into(),
+            "-i".into(),
+            list_str,
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-crf".into(),
+            "18".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            out_str,
+        ];
+        run_ffmpeg_silent(&encode_args)
+    });
+    for p in part_paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let _ = std::fs::remove_file(list_path);
+    let _ = std::fs::remove_dir(&tmp_dir);
+    res
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn export_chapter_lossless_mp4(_segments: &[(String, f64, f64)], _out_path: &std::path::Path) -> std::result::Result<(), String> {
+    Err("Lossless MP4 batch export is not supported in wasm32".into())
+}
+
+struct BatchExportItem {
+    title: String,
+    start_sec: f64,
+    end_sec: f64,
+    file_name: String,
+    segments: Vec<(String, f64, f64)>,
+}
+
+fn collect_chapter_source_segments(s: &Session, seq: &Sequence, start_sec: f64, end_sec: f64) -> Vec<(String, f64, f64)> {
+    let mut out = Vec::new();
+    let Some(tr) = seq.video_tracks.iter().find(|t| t.kind == TrackKind::Video && !t.locked && !t.items.is_empty()) else {
+        return out;
+    };
+    let mut items: Vec<&filmcraft_project::TrackItem> = tr.items.iter().filter(|it| it.enabled && it.duration > Tick::ZERO).collect();
+    items.sort_by_key(|it| it.start);
+    for it in items {
+        let cs = it.start.seconds();
+        let ce = it.end().seconds();
+        if ce <= start_sec + 0.01 || cs >= end_sec - 0.01 {
+            continue;
+        }
+        let Some(path) = s.project.item(it.item).and_then(|pi| {
+            if let filmcraft_project::ItemKind::Media(mc) = &pi.kind
+                && let filmcraft_project::MediaRef::File { path } = &mc.media
+            {
+                s.media.follow(path).ok()
+            } else {
+                None
+            }
+        }) else {
+            continue;
+        };
+        let speed = if it.speed.is_finite() { it.speed.abs().max(0.01) } else { 1.0 };
+        let ov_s = cs.max(start_sec);
+        let ov_e = ce.min(end_sec);
+        let src_in = it.source_in.seconds() + (ov_s - cs).max(0.0) * speed;
+        let src_out = it.source_in.seconds() + (ov_e - cs).max(0.0) * speed;
+        if src_out > src_in + 0.05 {
+            out.push((path, src_in, src_out));
+        }
+    }
+    out
+}
+
+fn batch_export_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "ai.vodChapters.batchExport";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+    let ranges = chapter_export_ranges(&seq.markers, seq.duration());
+    if ranges.is_empty() {
+        return Err(bad(cmd, "No chapter markers found on the timeline — run Stream VOD Chapterizer first"));
+    }
+
+    let mode = str_p(p, "mode").unwrap_or("mp4").trim().to_ascii_lowercase();
+    let is_xml = matches!(mode.as_str(), "xml" | "premiere" | "resolve" | "nle");
+    let ext = if is_xml { "xml" } else { "mp4" };
+    let out_dir = match str_p(p, "outputDir").map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => std::path::PathBuf::from(d),
+        None => default_chapter_export_dir(s),
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| EngineError::Other(format!("Could not create output folder {}: {e}", out_dir.display())))?;
+
+    let total = ranges.len();
+    let items: Vec<BatchExportItem> = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (title, start_sec, end_sec))| {
+            let file_name = chapter_export_filename(idx, total, &title, ext);
+            let segments = if is_xml { Vec::new() } else { collect_chapter_source_segments(s, seq, start_sec, end_sec) };
+            BatchExportItem { title, start_sec, end_sec, file_name, segments }
+        })
+        .collect();
+    let project_snapshot = if is_xml { Some(s.project.clone()) } else { None };
+    let wait = bool_p(p, "wait").unwrap_or(false);
+
+    let id = next_job_id(s);
+    let prog = Arc::new(Progress::default());
+    prog.total.store(total as u64, Ordering::Relaxed);
+    *lock(&prog.status) = format!("Exporting 1/{total}: {}…", items[0].file_name);
+    let result: Arc<Mutex<Option<std::result::Result<Report, String>>>> = Arc::default();
+    s.jobs.push(Job { id, label: "Batch Export Chapters".into(), progress: prog.clone(), result: result.clone() });
+
+    let out_dir_bg = out_dir.clone();
+    let prog_bg = prog.clone();
+    let result_bg = result.clone();
+    let exported_files = Arc::new(Mutex::new(Vec::<String>::new()));
+    let exported_bg = exported_files.clone();
+
+    let run = crate::export_tools::guard_job(prog_bg.clone(), result_bg.clone(), move || {
+        let t0 = web_time::Instant::now();
+        let mut ok_count = 0u64;
+        let mut total_bytes = 0u64;
+        let mut last_err: Option<String> = None;
+
+        for (idx, item) in items.iter().enumerate() {
+            if prog_bg.cancel.load(Ordering::Relaxed) {
+                let msg = "Cancelled".to_string();
+                *lock(&prog_bg.error) = Some(msg.clone());
+                *lock(&result_bg) = Some(Err(msg));
+                prog_bg.finished.store(true, Ordering::Relaxed);
+                return;
+            }
+            *lock(&prog_bg.status) = format!("Exporting {}/{total}: {}…", idx + 1, item.file_name);
+            let dest = out_dir_bg.join(&item.file_name);
+            let res = if is_xml {
+                if let Some(ref proj) = project_snapshot
+                    && let Some(trimmed) = build_trimmed_chapter_project(proj, seq_id, &item.title, item.start_sec, item.end_sec)
+                {
+                    filmcraft_export::nle_export::write_premiere_xml(&trimmed, seq_id, &dest).map(|_| ()).map_err(|e| e.to_string())
+                } else {
+                    Err("Failed to build trimmed chapter sequence".into())
+                }
+            } else {
+                export_chapter_lossless_mp4(&item.segments, &dest)
+            };
+            match res {
+                Ok(()) => {
+                    ok_count += 1;
+                    total_bytes += std::fs::metadata(&dest).map_or(0, |m| m.len());
+                    lock(&exported_bg).push(dest.to_string_lossy().into_owned());
+                }
+                Err(e) => {
+                    last_err = Some(format!("{}: {e}", item.file_name));
+                }
+            }
+            prog_bg.done.store((idx + 1) as u64, Ordering::Relaxed);
+        }
+
+        if ok_count == 0 {
+            let msg = last_err.unwrap_or_else(|| "No chapter files could be exported".into());
+            *lock(&prog_bg.error) = Some(msg.clone());
+            *lock(&prog_bg.status) = msg.clone();
+            *lock(&result_bg) = Some(Err(msg));
+        } else {
+            *lock(&prog_bg.status) = format!("Exported {ok_count}/{total} chapter file(s) to {}", out_dir_bg.display());
+            *lock(&result_bg) = Some(Ok(Report { frames: ok_count, bytes: total_bytes, seconds: t0.elapsed().as_secs_f64(), ..Default::default() }));
+        }
+        prog_bg.finished.store(true, Ordering::Relaxed);
+    });
+
+    if wait || cfg!(target_arch = "wasm32") {
+        run();
+        if let Some(Err(e)) = lock(&result).clone() {
+            return Err(EngineError::Other(e));
+        }
+        let files = lock(&exported_files).clone();
+        return Ok(json!({
+            "job": id,
+            "outputDir": out_dir.to_string_lossy(),
+            "count": files.len(),
+            "files": files,
+        }));
+    }
+
+    std::thread::Builder::new()
+        .name(format!("orpheus-vod-export-{id}"))
+        .spawn(run)
+        .map_err(|e| EngineError::Other(format!("failed to start batch chapter export thread: {e}")))?;
+
+    Ok(json!({
+        "job": id,
+        "outputDir": out_dir.to_string_lossy(),
+        "count": total,
+    }))
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -2092,9 +3901,20 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Stream VOD Chapterizer",
             menu: &[],
             shortcut: None,
-            params: r#"{"splitClips":bool?,"sampleIntervalSeconds":f64?,"minChapterSeconds":f64?,"ollamaUrl":str?,"wait":bool?}"#,
+            params: r#"{"splitClips":bool?,"splitSubChapters":bool?,"computeDevice":"auto"|"gpu"|"cpu"?,"sampleIntervalSeconds":f64?,"minChapterSeconds":f64?,"minMatchSeconds":f64?,"minReactVideoSeconds":f64?,"ollamaUrl":str?,"customGames":str?,"wait":bool?}"#,
             enabled: has_seq,
             run: vod_chapters_cmd,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.vodChapters.batchExport",
+            label: "Batch Export Stream Chapters",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"outputDir":str?,"mode":"mp4"|"xml"?,"wait":bool?}"#,
+            enabled: has_seq,
+            run: batch_export_chapters_cmd,
             journal: false,
             named: NamedKeys::NONE,
         },
@@ -2504,13 +4324,11 @@ mod tests {
         let sim_lol = crate::ai_models::cosine_similarity(&probe_gta, &lol_ens);
         assert!(sim_gta > 0.90 && sim_cs2 < 0.05 && sim_lol < 0.05, "expected non-collapsed similarities, got gta={sim_gta} cs2={sim_cs2} lol={sim_lol}");
 
-        // 2. Margin threshold accepts strong winners and rejects flat/collapsed distributions.
-        let strong = [("GTA V", 0.31_f32), ("Counter-Strike 2", 0.19), ("Apex Legends", 0.18)];
-        let picked = select_clip_category_with_margin(&strong, 0.16, 0.020);
-        assert_eq!(picked.map(|(t, _, _)| t), Some("GTA V"));
-
-        let flat = [("Apex Legends", 0.215_f32), ("GTA V", 0.212), ("Counter-Strike 2", 0.210)];
-        assert!(select_clip_category_with_margin(&flat, 0.16, 0.020).is_none(), "flat scores must fall back instead of guessing Apex Legends");
+        // 2. Saerens EM discovers the active strong class cleanly from scaled cosine logits.
+        let logits_strong = [31.0_f32, 19.0, 18.0, 31.5, 19.0, 18.0, 30.8, 19.2, 18.1];
+        let (active_ids, priors) = discover_active(&logits_strong, 3, 3, 50, 0.20);
+        assert_eq!(active_ids, vec![0]);
+        assert!(priors[0] > 0.90);
 
         // 3. HUD OCR / transcript keywords detect iconic game strings.
         assert_eq!(hud_text_cue_boost("Round 8 Counter-Terrorists Win").map(|(t, _)| t), Some("Counter-Strike 2"));
@@ -2588,30 +4406,7 @@ mod tests {
             assert_eq!(filename_game_hint(name).map(|(g, _)| g), Some("League of Legends"), "failed for {name}");
         }
 
-        // 2. Real-world close CLIP scores where Reacting barely edges LoL must pick League of Legends.
-        let close_lol = [
-            ("Reacting", 0.2811_f32),
-            ("League of Legends", 0.2778),
-            ("Just Chatting", 0.2745),
-            ("GTA V", 0.2350),
-            ("Counter-Strike 2", 0.2310),
-            ("Valorant", 0.2290),
-            ("Minecraft", 0.2200),
-        ];
-        assert_eq!(
-            select_clip_category_with_margin(&close_lol, 0.16, 0.020).map(|(t, _, _)| t),
-            Some("League of Legends"),
-            "Reacting must not override a strong League of Legends detection on a razor-thin gap"
-        );
-
-        // True Reacting (clear lead >= 0.025 over top game) still classifies as Reacting.
-        let true_reacting = [("Reacting", 0.335_f32), ("Just Chatting", 0.260), ("GTA V", 0.225), ("League of Legends", 0.220)];
-        assert_eq!(
-            select_clip_category_with_margin(&true_reacting, 0.16, 0.020).map(|(t, _, _)| t),
-            Some("Reacting")
-        );
-
-        // 3. Expanded LoL HUD OCR / transcript keywords.
+        // 2. Expanded LoL HUD OCR / transcript keywords.
         for cue in ["Turret destroyed", "Dragon soul", "Baron Nashor", "First Blood", "Nexus"] {
             assert_eq!(hud_text_cue_boost(cue).map(|(g, _)| g), Some("League of Legends"), "missing LoL cue for {cue}");
         }
@@ -2658,5 +4453,403 @@ mod tests {
         assert_eq!((chapters[1].start_ms, chapters[1].end_ms), (15_000, 30_000));
         assert_eq!(chapters[2].title, "League of Legends");
         assert_eq!((chapters[2].start_ms, chapters[2].end_ms), (30_000, 45_000));
+    }
+
+    #[test]
+    fn catalog_1000_titles_custom_hints_ocr_and_genre_fallback_work_cleanly() {
+        use crate::vod_game_catalog::{
+            GameTitleMatcher, default_game_catalog_file, ensure_games_catalog_file, load_catalog_from_path, parse_custom_game_hints,
+        };
+
+        // 1. Default catalog has 80+ visual games and 1,000+ Steam/Twitch dictionary titles,
+        //    and round-trips cleanly through games_catalog.json.
+        let tmp = tempfile::tempdir().unwrap();
+        let cat_path = tmp.path().join("games_catalog.json");
+        ensure_games_catalog_file(&cat_path).unwrap();
+        assert!(cat_path.is_file());
+        let loaded = load_catalog_from_path(&cat_path).expect("reload games_catalog.json");
+        assert!(loaded.visual_games.len() >= 80, "expected >=80 visual games, got {}", loaded.visual_games.len());
+        assert!(loaded.title_dictionary.len() >= 1000, "expected >=1000 titles, got {}", loaded.title_dictionary.len());
+
+        // 2. Filename & OCR matching resolves 1,000+ dictionary titles & user Custom Game Hints.
+        let custom = parse_custom_game_hints("Arc Raiders, Bodycam, Assetto Corsa, My Unreleased Indie");
+        let matcher = GameTitleMatcher::from_catalog(default_game_catalog_file(), &custom);
+        assert!(matcher.dictionary_title_count >= 1000);
+        assert_eq!(matcher.match_filename("C:\\Captures\\Rust_2026.12.02-15.30.mp4").map(|(t, _)| t), Some("Rust".to_string()));
+        assert_eq!(
+            matcher.match_filename("C:\\Captures\\Cyberpunk 2077_2026.12.02.mp4").map(|(t, _)| t),
+            Some("Cyberpunk 2077".to_string())
+        );
+        assert_eq!(
+            matcher.match_ocr_or_transcript("PLAYING ROCKET LEAGUE - OVERTIME 0:42").map(|(t, _)| t),
+            Some("Rocket League".to_string())
+        );
+        assert_eq!(
+            matcher.match_ocr_or_transcript("CYBERPUNK 2077 - NIGHT CITY").map(|(t, _)| t),
+            Some("Cyberpunk 2077".to_string())
+        );
+        assert_eq!(
+            matcher.match_ocr_or_transcript("Welcome to My Unreleased Indie Lobby").map(|(t, _)| t),
+            Some("My Unreleased Indie".to_string())
+        );
+        assert!(matcher.visual_games.iter().any(|g| g.title == "My Unreleased Indie"));
+
+        // 3. Minecraft & Just Chatting carry strengthened voxel/webcam prompt ensembles, and
+        //    "РП" / "RP" adds Minecraft + GTA V strictly as zero-bias catalog candidates.
+        let mc = matcher.visual_games.iter().find(|g| g.title == "Minecraft").expect("Minecraft entry");
+        assert!(mc.prompts.iter().any(|p| p == "a screenshot of Minecraft"));
+        assert!(mc.prompts.iter().any(|p| p == "blocky voxel game screenshot"));
+        let jc = matcher.visual_games.iter().find(|g| g.title == "Just Chatting").expect("Just Chatting entry");
+        assert!(jc.prompts.iter().any(|p| p == "streamer webcam full screen"));
+        let rp_candidates = matcher.filename_candidate_titles("19.08.2024_2 Първо ЛИГИ, после РП.mp4");
+        assert!(rp_candidates.iter().any(|t| t == "League of Legends"));
+        assert!(rp_candidates.iter().any(|t| t == "Minecraft"));
+        assert!(rp_candidates.iter().any(|t| t == "GTA V"));
+    }
+
+    #[test]
+    fn match_react_subchapters_and_batch_export_work_cleanly() {
+        // 1. Sub-chapter splitting subdivides long gaming & reacting chapters into Match 1/2 and Video 1/2
+        //    while leaving short/single-match top-level game chapters intact.
+        let base_chapters = vec![
+            chapter(0, 60_000, "GTA V"),
+            chapter(60_000, 660_000, "League of Legends"), // 10 min -> 2 matches
+            chapter(660_000, 960_000, "Reacting"),         // 5 min -> 2 reaction videos
+        ];
+        let cues = vec![
+            SampleSubCue { time_sec: 30.0, is_match_boundary_cue: false, react_title: None, visual_jump: 0.02 },
+            SampleSubCue { time_sec: 360.0, is_match_boundary_cue: true, react_title: None, visual_jump: 0.12 },
+            SampleSubCue {
+                time_sec: 670.0,
+                is_match_boundary_cue: false,
+                react_title: Some("GTA 6 Trailer Breakdown".into()),
+                visual_jump: 0.05,
+            },
+            SampleSubCue {
+                time_sec: 810.0,
+                is_match_boundary_cue: false,
+                react_title: Some("Insane CS2 Clutch".into()),
+                visual_jump: 0.24,
+            },
+        ];
+        let sub = subdivide_chapters_into_matches_and_reacts(base_chapters, &cues, 90.0, 45.0);
+        assert_eq!(sub.len(), 5, "expected 5 chapters (GTA V + 2 LoL matches + 2 React videos), got {sub:?}");
+        assert_eq!(sub[0].title, "GTA V");
+        assert_eq!(sub[1].title, "League of Legends — Match 1");
+        assert_eq!(sub[2].title, "League of Legends — Match 2");
+        assert_eq!(sub[3].title, "Reacting — Video 1 (GTA 6 Trailer Breakdown)");
+        assert_eq!(sub[4].title, "Reacting — Video 2 (Insane CS2 Clutch)");
+
+        // 2. Match boundary keywords & React OCR title extraction helpers.
+        assert!(is_match_boundary_text("VICTORY - Scoreboard"));
+        assert!(is_match_boundary_text("Match Found - Champion Select"));
+        assert!(!is_match_boundary_text("Pushing mid lane"));
+        assert_eq!(
+            extract_react_video_title_from_ocr("https://youtube.com\nSubscribe\nWhy CS2 Movement Changed\n120K views").as_deref(),
+            Some("Why CS2 Movement Changed")
+        );
+
+        // 3. Sanitized batch export filenames.
+        assert_eq!(chapter_export_filename(0, 3, "GTA V", "mp4"), "01_GTA_V.mp4");
+        assert_eq!(chapter_export_filename(1, 3, "Counter-Strike 2", "mp4"), "02_Counter_Strike_2.mp4");
+        assert_eq!(
+            chapter_export_filename(2, 3, "League of Legends — Match 1", "mp4"),
+            "03_League_of_Legends_Match_1.mp4"
+        );
+
+        // 4. Batch NLE XML export produces one valid Premiere/Resolve .xml file per chapter.
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "BatchXmlVod", "video": 1, "audio": 1})).unwrap();
+        let seq_id = s.state.active_sequence.unwrap();
+        let item_a = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 30.0})).unwrap()["item"].as_u64().unwrap());
+        s.edit("Place 30s clip", |pr, _| {
+            let rate = pr.sequence_mut(seq_id).unwrap().settings.frame_rate;
+            let dur = Tick::from_seconds_f64(30.0);
+            let v1 = pr.make_track_item(item_a, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, dur), rate).unwrap();
+            pr.sequence_mut(seq_id).unwrap().video_tracks[0].items.push(v1);
+            Ok(())
+        })
+        .unwrap();
+        apply_vod_chapters(&mut s, seq_id, false, vec![chapter(0, 15_000, "GTA V"), chapter(15_000, 30_000, "Counter-Strike 2")], false).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let xml_dir = tmp.path().join("xml_out");
+        let rep = s
+            .execute("ai.vodChapters.batchExport", json!({"outputDir": xml_dir.to_string_lossy(), "mode": "xml", "wait": true}))
+            .unwrap();
+        assert_eq!(rep["count"].as_u64(), Some(2));
+        assert!(xml_dir.join("01_GTA_V.xml").is_file());
+        assert!(xml_dir.join("02_Counter_Strike_2.xml").is_file());
+        let xml_body = std::fs::read_to_string(xml_dir.join("01_GTA_V.xml")).unwrap();
+        assert!(xml_body.contains("<xmeml") && xml_body.contains("GTA V"));
+
+        // 5. Lossless MP4 split (`-c copy`) executes cleanly on a tiny synthetic test MP4 when ffmpeg is available.
+        let src_mp4 = tmp.path().join("test_vod.mp4");
+        let gen_ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=160x90:rate=25", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&src_mp4)
+            .status()
+            .is_ok_and(|st| st.success());
+        if gen_ok && src_mp4.is_file() {
+            let mp4_out = tmp.path().join("01_GTA_V.mp4");
+            export_chapter_lossless_mp4(&[(src_mp4.to_string_lossy().into_owned(), 0.0, 2.0)], &mp4_out).unwrap();
+            assert!(std::fs::metadata(&mp4_out).is_ok_and(|m| m.is_file() && m.len() > 512));
+        }
+    }
+
+    #[test]
+    fn five_hour_vod_consolidates_alt_tabs_queues_and_sandwiches() {
+        // 5-hour VOD (18,000s) sampled every 20s -> 900 samples:
+        // 0..1800s     (0:00-0:30): Just Chatting
+        // 1800..9000s  (0:30-2:30): League of Legends, with brief alt-tabs, 2-min queues,
+        //                           and a 4-min Just Chatting sandwich inside LoL
+        // 9000..13500s (2:30-3:45): Minecraft, with uncertain (`None`) frames & brief 1-min Palworld spikes
+        // 13500..18000s(3:45-5:00): The Binding of Isaac, with brief 2-min Just Chatting break
+        let total_sec = 18_000.0_f64;
+        let step = 20.0_f64;
+        let n = (total_sec / step) as usize;
+        let mut times = Vec::with_capacity(n);
+        let mut raw: Vec<Option<String>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f64 * step;
+            times.push(t);
+            let lbl = if t < 1_800.0 {
+                Some("Just Chatting".to_string())
+            } else if t < 9_000.0 {
+                // Inject 40s alt-tabs, a 2-min queue, and a 4-min Just Chatting sandwich.
+                if (2_400.0..2_440.0).contains(&t)
+                    || (4_200.0..4_320.0).contains(&t)
+                    || (6_000.0..6_240.0).contains(&t)
+                {
+                    Some("Just Chatting".to_string())
+                } else {
+                    Some("League of Legends".to_string())
+                }
+            } else if t < 13_500.0 {
+                // Inject uncertain frames (`None`) and 60s false-positive Palworld / Fortnite spikes.
+                if (10_000.0..10_060.0).contains(&t) {
+                    Some("Palworld".to_string())
+                } else if (11_500.0..11_540.0).contains(&t) {
+                    None
+                } else if (12_200.0..12_260.0).contains(&t) {
+                    Some("Fortnite".to_string())
+                } else {
+                    Some("Minecraft".to_string())
+                }
+            } else if (15_600.0..15_720.0).contains(&t) {
+                Some("Just Chatting".to_string())
+            } else {
+                Some("The Binding of Isaac".to_string())
+            };
+            raw.push(lbl);
+        }
+
+        assert_eq!(adaptive_min_chapter_sec(total_sec), 420.0);
+        assert_eq!(adaptive_min_chapter_sec(3_600.0), 180.0);
+        assert_eq!(adaptive_min_chapter_sec(900.0), 30.0);
+        assert_eq!(adaptive_min_chapter_sec(60.0), 5.0);
+
+        let smoothed = smooth_category_predictions_with_boundaries(&times, &raw, &[]);
+        let chapters = chapters_from_vision_predictions_with_boundaries(
+            &times,
+            &smoothed,
+            total_sec,
+            adaptive_min_chapter_sec(total_sec),
+            &[],
+        );
+        let titles: Vec<&str> = chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["Just Chatting", "League of Legends", "Minecraft", "The Binding of Isaac"],
+            "5-hour VOD must consolidate brief alt-tabs/queues/sandwiches into 4 clean chapters, got: {chapters:?}"
+        );
+    }
+
+    #[test]
+    fn strict_clip_margin_and_multilingual_filename_hints_work() {
+        use crate::vod_game_catalog::{GameTitleMatcher, builtin_visual_games, strip_capture_suffixes};
+
+        // 1. "The Binding of Isaac" is present in builtin visual games.
+        let visual = builtin_visual_games();
+        assert!(visual.iter().any(|g| g.title == "The Binding of Isaac"));
+
+        // 2. Leading date prefixes & Bulgarian stream keywords map cleanly.
+        assert_eq!(strip_capture_suffixes("19.08.2024_2 ЛИГИ"), "ЛИГИ");
+        assert_eq!(strip_capture_suffixes("2024-08-19 МАЙНКРАФТ"), "МАЙНКРАФТ");
+        assert_eq!(strip_capture_suffixes("19.08.2024_2 АЙЗАК"), "АЙЗАК");
+
+        let matcher = GameTitleMatcher::from_catalog(crate::vod_game_catalog::default_game_catalog_file(), &[]);
+        assert_eq!(matcher.match_filename("19.08.2024_2 ЛИГИ.mp4").map(|(t, _)| t).as_deref(), Some("League of Legends"));
+        assert_eq!(matcher.match_filename("2024-08-19 ЛИГА.mp4").map(|(t, _)| t).as_deref(), Some("League of Legends"));
+        assert_eq!(matcher.match_filename("2024-08-19 МАЙНКРАФТ.mp4").map(|(t, _)| t).as_deref(), Some("Minecraft"));
+        assert_eq!(matcher.match_filename("19.08.2024_2 АЙЗАК.mp4").map(|(t, _)| t).as_deref(), Some("The Binding of Isaac"));
+
+        // Multi-game VOD filename extracts all named candidates with zero per-frame bias.
+        let multi = matcher.filename_candidate_titles("19.08.2024_2 ЛИГИ МАЙНКРАФТ АЙЗАК.mp4");
+        assert!(multi.iter().any(|t| t == "League of Legends"));
+        assert!(multi.iter().any(|t| t == "Minecraft"));
+        assert!(multi.iter().any(|t| t == "The Binding of Isaac"));
+    }
+
+    #[test]
+    fn vod_compute_device_selector_and_directml_level1_warmup_are_safe() {
+        use crate::ai_models::{
+            AiExecutionMode, AiModelKind, ResolvedExecutionProvider, detect_model,
+            prepare_clip_vision_session_for_mode, resolve_clip_execution_provider,
+        };
+        use crate::subtitles::GpuAdapterInfo;
+
+        let rx6700xt = GpuAdapterInfo {
+            name: "AMD Radeon RX 6700 XT".into(),
+            dedicated_vram_mb: 12_288,
+            is_discrete: true,
+        };
+        let igpu = GpuAdapterInfo {
+            name: "AMD Radeon Graphics".into(),
+            dedicated_vram_mb: 512,
+            is_discrete: false,
+        };
+
+        if cfg!(target_os = "windows") {
+            assert_eq!(resolve_clip_execution_provider(AiExecutionMode::Auto, Some(&rx6700xt)), ResolvedExecutionProvider::DirectML);
+        }
+        assert_eq!(resolve_clip_execution_provider(AiExecutionMode::Auto, Some(&igpu)), ResolvedExecutionProvider::Cpu);
+        assert_eq!(resolve_clip_execution_provider(AiExecutionMode::Auto, None), ResolvedExecutionProvider::Cpu);
+        assert_eq!(resolve_clip_execution_provider(AiExecutionMode::GpuDirectMl, Some(&rx6700xt)), ResolvedExecutionProvider::DirectML);
+        assert_eq!(resolve_clip_execution_provider(AiExecutionMode::Cpu, Some(&rx6700xt)), ResolvedExecutionProvider::Cpu);
+
+        // Corrupt / tiny model path returns an actionable Err rather than crashing when GPU is forced.
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_onnx = tmp.path().join("corrupt_clip_vision.onnx");
+        std::fs::write(&fake_onnx, vec![0u8; 128]).unwrap();
+        let forced_err = prepare_clip_vision_session_for_mode(&fake_onnx, AiExecutionMode::GpuDirectMl);
+        assert!(forced_err.is_err());
+
+        // Hostile `computeDevice` parameter is rejected cleanly before spawning any job.
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "ComputeParamTest", "video": 1, "audio": 1})).unwrap();
+        let seq_id = s.state.active_sequence.unwrap();
+        let item = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 5.0})).unwrap()["item"].as_u64().unwrap());
+        s.edit("Place clip", |pr, _| {
+            let rate = pr.sequence_mut(seq_id).unwrap().settings.frame_rate;
+            let dur = Tick::from_seconds_f64(5.0);
+            let v1 = pr.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, dur), rate).unwrap();
+            pr.sequence_mut(seq_id).unwrap().video_tracks[0].items.push(v1);
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.execute("ai.vodChapters", json!({"computeDevice": "quantum"})).is_err());
+
+        // Live hardware verification when CLIP Vision model is installed locally:
+        // exercises `GraphOptimizationLevel::Level1` + dummy 224x224 warmup on DirectML + CPU.
+        if let Some(vision_path) = detect_model(AiModelKind::ClipVision, None) {
+            #[cfg(target_os = "windows")]
+            {
+                let dml_res = prepare_clip_vision_session_for_mode(&vision_path, AiExecutionMode::GpuDirectMl);
+                println!("DirectML Level1 CLIP Vision warmup result: {dml_res:?}");
+                if dml_res.is_ok() {
+                    let dummy = vec![128u8; 224 * 224 * 4];
+                    let emb_dml = crate::ai_models::infer_clip_image_embedding_onnx_with_mode(
+                        &vision_path,
+                        &dummy,
+                        224,
+                        224,
+                        AiExecutionMode::GpuDirectMl,
+                    )
+                    .expect("DirectML CLIP Vision inference must return a valid normalized embedding");
+                    assert!(emb_dml.len() >= 512 && emb_dml.iter().all(|v| v.is_finite()));
+                }
+            }
+            let cpu_ep = prepare_clip_vision_session_for_mode(&vision_path, AiExecutionMode::Cpu)
+                .expect("CPU mode warmup must succeed on installed CLIP Vision model");
+            assert_eq!(cpu_ep, ResolvedExecutionProvider::Cpu);
+            let dummy = vec![128u8; 224 * 224 * 4];
+            let emb = crate::ai_models::infer_clip_image_embedding_onnx_with_mode(&vision_path, &dummy, 224, 224, AiExecutionMode::Cpu)
+                .expect("CLIP Vision inference must return a valid normalized embedding");
+            assert!(emb.len() >= 512 && emb.iter().all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn four_scenes_with_outliers() {
+        // Synthetic 4-scene VOD (T = 400 frames at 20s = 8000s, C = 24 classes, D = 32 dims)
+        // with:
+        // - 4 true scenes: class 0 (0..100), class 1 (100..200), class 2 (200..300), class 3 (300..400)
+        // - Systematic domain shift (low-res 360p / corner webcam offset) that Online Prototype
+        //   Adaptation (`alpha = 2.0`, `proto_iters = 2`) adapts to cleanly
+        // - Sporadic outlier frames pointing at class 4 (`4 * d + q`) and distractors that Saerens
+        //   EM + Viterbi must prune/ignore completely!
+        let d = 32usize;
+        let c = 24usize;
+        let t = 400usize;
+        let step_sec = 20.0_f64;
+        let total_vod_secs = (t as f64) * step_sec;
+
+        let class_names: Vec<String> = (0..c)
+            .map(|j| match j {
+                0 => "League of Legends".into(),
+                1 => "Minecraft".into(),
+                2 => "Just Chatting".into(),
+                3 => "The Binding of Isaac".into(),
+                4 => "Palworld".into(),
+                _ => format!("DistractorGame{j}"),
+            })
+            .collect();
+
+        // Build deterministic L2-normalized class text prototypes (`C × D`).
+        let mut text_protos = vec![0.0_f32; c * d];
+        for j in 0..c {
+            // Orthogonal primary basis for the first 4 scenes + distractor 4, plus slight cross-talk.
+            let base = j % d;
+            text_protos[j * d + base] = 1.0;
+            text_protos[j * d + ((base + 7) % d)] = 0.25;
+            l2_norm_in_place(&mut text_protos[j * d..(j + 1) * d]);
+        }
+
+        // Build 400 L2-normalized image embeddings (`T × D`) across 4 scenes + 1-2 frame outliers.
+        let mut img_embs = vec![0.0_f32; t * d];
+        for i in 0..t {
+            let true_cls = i / 100; // 0, 1, 2, 3
+            let is_outlier = (i % 37 == 13) || (i == 150) || (i == 151);
+            let row = &mut img_embs[i * d..(i + 1) * d];
+            if is_outlier {
+                // Outlier frame strongly resembles distractor class 4 (`4 * d + q`).
+                for q in 0..d {
+                    row[q] = text_protos[4 * d + q];
+                }
+            } else {
+                // True scene + slight shared webcam/compression direction in dim `d - 1`.
+                for q in 0..d {
+                    row[q] = text_protos[true_cls * d + q] * 0.85;
+                }
+                row[d - 1] += 0.20;
+                // Deterministic micro-jitter per frame.
+                row[(i * 3) % d] += 0.04;
+            }
+            l2_norm_in_place(row);
+        }
+
+        let segs = segment_vod(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            t,
+            c,
+            d,
+            step_sec,
+            total_vod_secs,
+            &SegmentVodConfig::default(),
+        );
+        let seg_classes: Vec<usize> = segs.iter().map(|s| s.class_idx).collect();
+        assert_eq!(
+            seg_classes,
+            vec![0, 1, 2, 3],
+            "Saerens EM + Viterbi + Prototype Adaptation must recover exact 4 scenes despite outliers, got: {segs:?}"
+        );
+        assert_eq!(segs[0].start_frame, 0);
+        assert_eq!(segs[3].end_frame, t);
+        assert!((segs[0].end_frame as isize - 100).abs() <= 2);
+        assert!((segs[1].end_frame as isize - 200).abs() <= 2);
+        assert!((segs[2].end_frame as isize - 300).abs() <= 2);
     }
 }

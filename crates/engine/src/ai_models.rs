@@ -196,6 +196,28 @@ pub fn resolve_execution_provider(mode: AiExecutionMode, gpu: Option<&GpuAdapter
     }
 }
 
+/// Resolve the target execution provider for CLIP ViT-B/32 Vision in Stream VOD Chapterizer:
+/// - `Auto`: uses `DirectML` on Windows when a discrete GPU with `>= 4 GB` dedicated VRAM is
+///   detected (falling back to CPU automatically if DirectML warmup fails), or `CPU` on
+///   integrated / low-VRAM systems.
+/// - `GpuDirectMl`: forces `DirectML` (surfaces a clear error instead of silently falling back if unavailable).
+/// - `Cpu`: uses `CPUExecutionProvider` directly.
+pub fn resolve_clip_execution_provider(mode: AiExecutionMode, gpu: Option<&GpuAdapterInfo>) -> ResolvedExecutionProvider {
+    match mode {
+        AiExecutionMode::Cpu => ResolvedExecutionProvider::Cpu,
+        AiExecutionMode::GpuDirectMl => ResolvedExecutionProvider::DirectML,
+        AiExecutionMode::Auto => {
+            if cfg!(target_os = "windows")
+                && gpu.is_some_and(|g| g.is_discrete && g.dedicated_vram_mb >= RECOMMENDED_GPU_MIN_VRAM_MB)
+            {
+                ResolvedExecutionProvider::DirectML
+            } else {
+                ResolvedExecutionProvider::Cpu
+            }
+        }
+    }
+}
+
 /// Evaluate overall machine readiness (`Green` / `Yellow` / `Red`), optimal execution mode, and
 /// resolved ONNX Runtime execution provider from GPU VRAM, system RAM, and CPU thread count.
 pub fn assess_machine_specs(mode: AiExecutionMode, gpu: Option<&GpuAdapterInfo>, system_ram_mb: u64, cpu_cores: usize) -> AiSpecsAssessment {
@@ -1506,9 +1528,15 @@ fn build_ort_session_with_provider(model_path: &Path, provider: ResolvedExecutio
         && let Ok(builder) = ort::session::Session::builder(env)
     {
         let mut dml_builder = builder
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level1)
+            .unwrap_or_else(|e| e.recover())
             .with_memory_pattern(false)
             .unwrap_or_else(|e| e.recover())
             .with_parallel_execution(false)
+            .unwrap_or_else(|e| e.recover())
+            .with_intra_threads(1)
+            .unwrap_or_else(|e| e.recover())
+            .with_inter_threads(1)
             .unwrap_or_else(|e| e.recover())
             .with_execution_providers([ort::ep::DirectML::default().build(), ort::ep::CPU::default().build()])
             .unwrap_or_else(|e| e.recover());
@@ -2016,71 +2044,287 @@ fn extract_clip_embedding_from_outputs(outputs: &ort::session::SessionOutputs<'_
     Some(emb)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn run_clip_vision_once(cached: &mut CachedOrtGenericSession, rgba: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
-    let expected = width.checked_mul(height)?.checked_mul(4)?;
-    if width == 0 || height == 0 || rgba.len() != expected {
-        return None;
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+fn append_vod_debug_log(msg: &str) {
+    use std::io::Write as _;
+    let Some(dir) = crate::autosave::default_data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("vod_debug.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let ts = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+        let _ = writeln!(f, "[{ts}] {msg}");
+        let _ = f.flush();
     }
-    let (th, tw) = (cached.input_h, cached.input_w);
-    let nchw = preprocess_rgba_to_nchw_mode(rgba, width, height, tw, th, RgbNormMode::Clip)?;
-    let input_name = cached.session.inputs().first().map(|i| i.name().to_string()).unwrap_or_else(|| "pixel_values".to_string());
-    let input_tensor = ort::value::Tensor::<f32>::from_array(([1usize, 3, th, tw], nchw.into_boxed_slice())).ok()?;
-    let inputs = vec![(input_name, ort::session::SessionInputValue::from(input_tensor))];
-    let outputs = cached.session.run(inputs).ok()?;
-    extract_clip_embedding_from_outputs(&outputs, "image_embeds")
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn append_vod_debug_log(_msg: &str) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct CachedClipVisionSession {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    requested_mode: AiExecutionMode,
+    provider: ResolvedExecutionProvider,
+    session: ort::session::Session,
+    input_h: usize,
+    input_w: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn infer_clip_image_embedding_ort(model_path: &Path, rgba: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
-    static ORT_CLIP_VIS: OnceLock<Mutex<Option<CachedOrtGenericSession>>> = OnceLock::new();
-    let slot = ORT_CLIP_VIS.get_or_init(|| Mutex::new(None));
-    let modified = std::fs::metadata(model_path).ok().and_then(|m| m.modified().ok());
+fn inspect_clip_vision_dims(session: &ort::session::Session) -> (usize, usize) {
+    if let Some(inp) = session.inputs().first()
+        && let ort::value::ValueType::Tensor { shape, .. } = inp.dtype()
+        && shape.len() >= 4
+    {
+        let h = usize::try_from(shape[2]).ok().filter(|&d| (64..=512).contains(&d)).unwrap_or(224);
+        let w = usize::try_from(shape[3]).ok().filter(|&d| (64..=512).contains(&d)).unwrap_or(224);
+        (h, w)
+    } else {
+        (224, 224)
+    }
+}
 
-    let mut guard = lock(slot);
-    let needs_reload = guard.as_ref().is_none_or(|c| c.path != model_path || c.modified != modified);
+#[cfg(not(target_arch = "wasm32"))]
+fn run_clip_vision_session_checked(
+    session: &mut ort::session::Session,
+    input_h: usize,
+    input_w: usize,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+) -> std::result::Result<Vec<f32>, String> {
+    let expected = width
+        .checked_mul(height)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| "invalid frame dimensions".to_string())?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return Err(format!("RGBA buffer length mismatch ({} != {expected})", rgba.len()));
+    }
+    let nchw = preprocess_rgba_to_nchw_mode(rgba, width, height, input_w, input_h, RgbNormMode::Clip)
+        .ok_or_else(|| "CLIP NCHW preprocessing failed".to_string())?;
+    let input_name = session.inputs().first().map(|i| i.name().to_string()).unwrap_or_else(|| "pixel_values".to_string());
+    let input_tensor = ort::value::Tensor::<f32>::from_array(([1usize, 3, input_h, input_w], nchw.into_boxed_slice()))
+        .map_err(|e| format!("failed to allocate CLIP input tensor: {e}"))?;
+    let inputs = vec![(input_name, ort::session::SessionInputValue::from(input_tensor))];
+    let outputs = session.run(inputs).map_err(|e| format!("{e}"))?;
+    let emb = extract_clip_embedding_from_outputs(&outputs, "image_embeds")
+        .ok_or_else(|| "CLIP vision output tensor missing or < 512 dims".to_string())?;
+    if emb.iter().any(|v| !v.is_finite()) {
+        return Err("CLIP vision output contained non-finite NaN/Inf values".to_string());
+    }
+    Ok(emb)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_and_warmup_clip_dml(
+    env: &'static ort::environment::Environment,
+    model_path: &Path,
+) -> std::result::Result<(ort::session::Session, usize, usize), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("DirectML is only supported on Windows".to_string());
+    }
+    append_vod_debug_log("clip_dml_init: configuring SessionBuilder with Level1, memory_pattern=false, parallel=false, intra=1, inter=1");
+    let builder = ort::session::Session::builder(env).map_err(|e| format!("failed to create ORT session builder: {e}"))?;
+    let mut dml_builder = builder
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level1)
+        .map_err(|e| format!("failed to set GraphOptimizationLevel::Level1: {e}"))?
+        .with_memory_pattern(false)
+        .map_err(|e| format!("failed to set memory_pattern(false): {e}"))?
+        .with_parallel_execution(false)
+        .map_err(|e| format!("failed to set parallel_execution(false): {e}"))?
+        .with_intra_threads(1)
+        .map_err(|e| format!("failed to set intra_threads(1): {e}"))?
+        .with_inter_threads(1)
+        .map_err(|e| format!("failed to set inter_threads(1): {e}"))?
+        .with_execution_providers([ort::ep::DirectML::default().build(), ort::ep::CPU::default().build()])
+        .map_err(|e| format!("failed to register DirectMLExecutionProvider: {e}"))?;
+    let mut session = dml_builder
+        .commit_from_file(model_path)
+        .map_err(|e| format!("DirectML commit_from_file failed: {e}"))?;
+    let (input_h, input_w) = inspect_clip_vision_dims(&session);
+    append_vod_debug_log(&format!("clip_dml_warmup: running single dummy {input_w}x{input_h} tensor warmup on DirectML"));
+    let dummy_rgba = vec![128u8; input_w * input_h * 4];
+    run_clip_vision_session_checked(&mut session, input_h, input_w, &dummy_rgba, input_w, input_h)
+        .map_err(|e| format!("DirectML dummy {input_w}x{input_h} warmup failed: {e}"))?;
+    append_vod_debug_log("clip_dml_warmup: DirectML ViT-B/32 warmup succeeded");
+    Ok((session, input_h, input_w))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_and_warmup_clip_cpu(
+    env: &'static ort::environment::Environment,
+    model_path: &Path,
+) -> std::result::Result<(ort::session::Session, usize, usize), String> {
+    let threads = host_cpu_cores().clamp(2, 8);
+    append_vod_debug_log(&format!("clip_cpu_init: building CPUExecutionProvider session (intra_threads={threads})"));
+    let builder = ort::session::Session::builder(env).map_err(|e| format!("failed to create ORT CPU builder: {e}"))?;
+    let mut cpu_builder = builder
+        .with_intra_threads(threads)
+        .unwrap_or_else(|e| e.recover())
+        .with_execution_providers([ort::ep::CPU::default().build()])
+        .map_err(|e| format!("failed to register CPUExecutionProvider: {e}"))?;
+    let mut session = cpu_builder
+        .commit_from_file(model_path)
+        .map_err(|e| format!("CPU commit_from_file failed: {e}"))?;
+    let (input_h, input_w) = inspect_clip_vision_dims(&session);
+    let dummy_rgba = vec![128u8; input_w * input_h * 4];
+    run_clip_vision_session_checked(&mut session, input_h, input_w, &dummy_rgba, input_w, input_h)
+        .map_err(|e| format!("CPU dummy {input_w}x{input_h} warmup failed: {e}"))?;
+    append_vod_debug_log("clip_cpu_init: CPU ViT-B/32 warmup succeeded");
+    Ok((session, input_h, input_w))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clip_vision_cache() -> &'static Mutex<Option<CachedClipVisionSession>> {
+    static ORT_CLIP_VIS: OnceLock<Mutex<Option<CachedClipVisionSession>>> = OnceLock::new();
+    ORT_CLIP_VIS.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_clip_vision_session_locked<'a>(
+    guard: &'a mut Option<CachedClipVisionSession>,
+    model_path: &Path,
+    mode: AiExecutionMode,
+) -> std::result::Result<&'a mut CachedClipVisionSession, String> {
+    let meta = std::fs::metadata(model_path).map_err(|e| format!("CLIP Vision model not found ({}): {e}", model_path.display()))?;
+    if !meta.is_file() || meta.len() < 64 {
+        return Err(format!("CLIP Vision model file is invalid or empty: {}", model_path.display()));
+    }
+    let modified = meta.modified().ok();
+    let needs_reload = guard
+        .as_ref()
+        .is_none_or(|c| c.path != model_path || c.modified != modified || c.requested_mode != mode);
+
     if needs_reload {
-        // Force CPUExecutionProvider ONLY for CLIP Vision to prevent uncatchable native
-        // access violations inside directml.dll on AMD RDNA2 GPUs during ViT layer-norm/attention ops.
-        let (session, _) = build_ort_session_with_provider(model_path, ResolvedExecutionProvider::Cpu)?;
-        let (input_h, input_w) = if let Some(inp) = session.inputs().first()
-            && let ort::value::ValueType::Tensor { shape, .. } = inp.dtype()
-            && shape.len() >= 4
-        {
-            let h = usize::try_from(shape[2]).ok().filter(|&d| (64..=512).contains(&d)).unwrap_or(224);
-            let w = usize::try_from(shape[3]).ok().filter(|&d| (64..=512).contains(&d)).unwrap_or(224);
-            (h, w)
-        } else {
-            (224, 224)
+        let env = ort_environment().ok_or_else(|| "Failed to initialize ONNX Runtime environment".to_string())?;
+        let gpu = detect_primary_gpu();
+        let target = resolve_clip_execution_provider(mode, gpu.as_ref());
+        append_vod_debug_log(&format!(
+            "clip_vis_prepare: mode={} resolved_target={} gpu={:?}",
+            mode.as_id(),
+            target.as_id(),
+            gpu.as_ref().map(|g| format!("{} ({} MB VRAM, discrete={})", g.name, g.dedicated_vram_mb, g.is_discrete))
+        ));
+
+        let (session, actual_provider, input_h, input_w) = match (mode, target) {
+            (AiExecutionMode::GpuDirectMl, _) => {
+                if gpu.as_ref().is_some_and(|g| g.dedicated_vram_mb < 1024 && !g.is_discrete) {
+                    let msg = "DirectML GPU mode was explicitly selected, but no DirectML-capable GPU (>= 1 GB VRAM) was detected. Switch Compute Device to Auto (Recommended) or CPU.".to_string();
+                    append_vod_debug_log(&format!("clip_dml_forced_error: {msg}"));
+                    return Err(msg);
+                }
+                match build_and_warmup_clip_dml(env, model_path) {
+                    Ok((s, h, w)) => (s, ResolvedExecutionProvider::DirectML, h, w),
+                    Err(reason) => {
+                        let msg = format!(
+                            "DirectML GPU failed to initialize CLIP ViT-B/32 ({reason}). Switch Compute Device to Auto (Recommended) or CPU."
+                        );
+                        append_vod_debug_log(&format!("clip_dml_forced_error: {msg}"));
+                        return Err(msg);
+                    }
+                }
+            }
+            (AiExecutionMode::Auto, ResolvedExecutionProvider::DirectML) => match build_and_warmup_clip_dml(env, model_path) {
+                Ok((s, h, w)) => (s, ResolvedExecutionProvider::DirectML, h, w),
+                Err(reason) => {
+                    log::warn!("CLIP ViT-B/32 DirectML warmup failed ({reason}); falling back to CPUExecutionProvider");
+                    append_vod_debug_log(&format!("clip_dml_fallback_to_cpu: reason={reason}"));
+                    let (s, h, w) = build_and_warmup_clip_cpu(env, model_path)?;
+                    (s, ResolvedExecutionProvider::Cpu, h, w)
+                }
+            },
+            _ => {
+                let (s, h, w) = build_and_warmup_clip_cpu(env, model_path)?;
+                (s, ResolvedExecutionProvider::Cpu, h, w)
+            }
         };
-        *guard = Some(CachedOrtGenericSession {
+
+        *guard = Some(CachedClipVisionSession {
             path: model_path.to_path_buf(),
             modified,
-            provider: ResolvedExecutionProvider::Cpu,
+            requested_mode: mode,
+            provider: actual_provider,
             session,
             input_h,
             input_w,
         });
     }
-    let cached = guard.as_mut()?;
-    run_clip_vision_once(cached, rgba, width, height)
+
+    guard.as_mut().ok_or_else(|| "CLIP Vision session unavailable".to_string())
+}
+
+/// Initialize and warm up the CLIP ViT-B/32 Vision ONNX session for `mode` (`Auto`, `GpuDirectMl`,
+/// or `Cpu`) with a single `224x224` dummy tensor pass, returning the active provider or an
+/// actionable error message when `GpuDirectMl` was explicitly forced and failed.
+pub fn prepare_clip_vision_session_for_mode(model_path: &Path, mode: AiExecutionMode) -> std::result::Result<ResolvedExecutionProvider, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = lock(clip_vision_cache());
+            let cached = ensure_clip_vision_session_locked(&mut guard, model_path, mode)?;
+            Ok(cached.provider)
+        }))
+        .unwrap_or_else(|_| Err("CLIP Vision ONNX initialization panicked unexpectedly".to_string()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (model_path, mode);
+        Err("CLIP ONNX inference is not supported in wasm32".to_string())
+    }
+}
+
+/// Compute an L2-normalized CLIP vision embedding for an RGBA8 frame using the requested [`AiExecutionMode`].
+pub fn infer_clip_image_embedding_onnx_with_mode(
+    model_path: &Path,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    mode: AiExecutionMode,
+) -> std::result::Result<Vec<f32>, String> {
+    let needed = width
+        .checked_mul(height)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| "invalid frame dimensions".to_string())?;
+    if width < 8 || height < 8 || rgba.len() < needed {
+        return Err("RGBA frame buffer is smaller than 8x8".to_string());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = lock(clip_vision_cache());
+            let cached = ensure_clip_vision_session_locked(&mut guard, model_path, mode)?;
+            match run_clip_vision_session_checked(&mut cached.session, cached.input_h, cached.input_w, rgba, width, height) {
+                Ok(emb) => Ok(emb),
+                Err(reason) if cached.provider == ResolvedExecutionProvider::DirectML && mode != AiExecutionMode::GpuDirectMl => {
+                    log::warn!("CLIP Vision runtime pass failed on DirectML ({reason}), falling back to CPUExecutionProvider");
+                    append_vod_debug_log(&format!("clip_dml_runtime_fallback: reason={reason}"));
+                    let env = ort_environment().ok_or_else(|| "ORT environment unavailable".to_string())?;
+                    let (cpu_sess, h, w) = build_and_warmup_clip_cpu(env, model_path)?;
+                    cached.provider = ResolvedExecutionProvider::Cpu;
+                    cached.session = cpu_sess;
+                    cached.input_h = h;
+                    cached.input_w = w;
+                    run_clip_vision_session_checked(&mut cached.session, cached.input_h, cached.input_w, rgba, width, height)
+                }
+                Err(reason) => {
+                    append_vod_debug_log(&format!("clip_vis_infer_error: provider={} reason={reason}", cached.provider.as_id()));
+                    Err(reason)
+                }
+            }
+        }))
+        .unwrap_or_else(|_| Err("CLIP Vision ONNX inference panicked unexpectedly".to_string()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (model_path, mode);
+        Err("CLIP ONNX inference is not supported in wasm32".to_string())
+    }
 }
 
 /// Compute an L2-normalized CLIP vision embedding for an RGBA8 frame using `ort`.
 pub fn infer_clip_image_embedding_onnx(model_path: &Path, rgba: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
-    let needed = width.checked_mul(height).and_then(|p| p.checked_mul(4))?;
-    if width < 8 || height < 8 || rgba.len() < needed {
-        return None;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| infer_clip_image_embedding_ort(model_path, rgba, width, height))).ok().flatten()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = model_path;
-        None
-    }
+    infer_clip_image_embedding_onnx_with_mode(model_path, rgba, width, height, active_execution_mode()).ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

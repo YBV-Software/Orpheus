@@ -72,6 +72,7 @@ pub mod trim;
 pub mod updater;
 pub mod viral_clips;
 pub mod vod_chapters;
+pub mod vod_game_catalog;
 pub mod voiceover;
 
 use std::sync::Arc;
