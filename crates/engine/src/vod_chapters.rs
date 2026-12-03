@@ -303,6 +303,19 @@ pub struct ChapterMarker {
     pub color: String,
 }
 
+/// A detected VOD chapter along with its cluster ID and raw L2-normalized mean CLIP embedding,
+/// retained on [`Session`] so the user can review/relabel chapters and persist visual prototypes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VodDetectedCluster {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub title: String,
+    pub cluster_id: usize,
+    pub is_unnamed: bool,
+    pub centroid: Vec<f32>,
+}
+
 /// Summary report returned by `ai.vodChapters`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,13 +327,15 @@ pub struct VodChapterReport {
     pub chapters: Vec<ChapterMarker>,
 }
 
+type VodAnalysisOutput = (Vec<ChapterMarker>, bool, Vec<VodDetectedCluster>);
+
 /// Pending background chapterizer job polled by `Session::poll`.
 pub struct PendingVodChapterJob {
     pub job: u64,
     pub seq: ItemId,
     pub split_clips: bool,
     pub epoch: u64,
-    pub result: Arc<Mutex<Option<(Vec<ChapterMarker>, bool)>>>,
+    pub result: Arc<Mutex<Option<VodAnalysisOutput>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1891,24 +1906,40 @@ fn find_active_clip(tracks: &[Vec<SampleSourceClip>], t: f64) -> Option<&SampleS
     None
 }
 
-/// Configuration for the 4-step VOD segmentation pipeline (Saerens EM + Viterbi + Online Prototype Adaptation).
+/// Parameters for the two-layer VOD segmentation pipeline (Game-Only Saerens EM + Relative
+/// Fullscreen Mask + Unmasked Prototype Adaptation + Overlay Assembly).
 #[derive(Clone, Debug, PartialEq)]
-pub struct SegmentVodConfig {
+pub struct SegParams {
     pub logit_scale: f32,
-    pub em_iters: usize,
-    pub margin_nats: f32,
+    pub step_secs: f32,
+    pub min_chapter_secs: f32,
+    pub eps: f32,
     pub proto_iters: usize,
-    pub alpha: f32,
+    pub proto_alpha: f32,
+    pub em_iters: usize,
 }
 
-impl Default for SegmentVodConfig {
+impl Default for SegParams {
     fn default() -> Self {
         Self {
             logit_scale: 100.0,
-            em_iters: 50,
-            margin_nats: 0.4,
+            step_secs: 20.0,
+            min_chapter_secs: 300.0,
+            eps: 0.05,
             proto_iters: 2,
-            alpha: 2.0,
+            proto_alpha: 2.0,
+            em_iters: 50,
+        }
+    }
+}
+
+impl SegParams {
+    /// Build parameters scaled for a VOD of length `total_vod_secs` sampled every `step_secs`.
+    pub fn for_vod(step_secs: f64, total_vod_secs: f64) -> Self {
+        Self {
+            step_secs: step_secs.max(0.1) as f32,
+            min_chapter_secs: (total_vod_secs * 0.12).clamp(5.0, 300.0) as f32,
+            ..Self::default()
         }
     }
 }
@@ -1919,6 +1950,11 @@ pub struct VodSegment {
     pub start_frame: usize,
     pub end_frame: usize,
     pub class_idx: usize,
+}
+
+fn vod_seg_log(msg: &str) {
+    vod_debug_log(msg);
+    eprintln!("[vod_seg] {msg}");
 }
 
 fn l2_norm_in_place(v: &mut [f32]) {
@@ -1984,61 +2020,415 @@ pub fn log_softmax_rows(logits: &[f32], t: usize, c: usize) -> Vec<f32> {
     out
 }
 
-/// **Step 1 (Saerens Prior-Shift EM):**
-/// Estimate whole-VOD class priors `π_c` via iterative EM (`em_iters = 50`) and return
-/// `(surviving_class_indices, estimated_priors)` pruning classes with `π_c < min_prior`.
-pub fn discover_active(logits: &[f32], t: usize, c: usize, em_iters: usize, min_prior: f32) -> (Vec<usize>, Vec<f32>) {
-    if t == 0 || c == 0 || logits.len() < t.saturating_mul(c) {
-        return (Vec::new(), Vec::new());
+/// Row-wise softmax contaminated with uniform floor `p' = (1 - eps) * p + eps / k`, returning `p'.ln()`.
+pub fn robust_logp(scores: &[f32], t: usize, k: usize, eps: f32) -> Vec<f32> {
+    if t == 0 || k == 0 || scores.len() < t.saturating_mul(k) {
+        return Vec::new();
     }
-    let log_q = log_softmax_rows(logits, t, c);
-    let mut pi = vec![1.0_f64 / (c as f64); c];
-    let mut log_pi = vec![0.0_f64; c];
-    let mut next_pi = vec![0.0_f64; c];
+    let e = eps.clamp(1e-6, 0.5);
+    let uniform = f64::from(e) / (k as f64);
+    let one_minus_e = 1.0 - f64::from(e);
+    let mut out = vec![0.0_f32; t * k];
+
+    for i in 0..t {
+        let mut m = f32::NEG_INFINITY;
+        for a in 0..k {
+            let v = scores[i * k + a];
+            if v.is_finite() && v > m {
+                m = v;
+            }
+        }
+        if !m.is_finite() {
+            m = 0.0;
+        }
+        let mut sum_exp = 0.0_f64;
+        for a in 0..k {
+            let v = scores[i * k + a];
+            if v.is_finite() {
+                sum_exp += f64::from(v - m).exp();
+            }
+        }
+        let inv_sum = if sum_exp > 1e-30 { 1.0 / sum_exp } else { 1.0 / (k as f64) };
+        for a in 0..k {
+            let v = scores[i * k + a];
+            let p = if v.is_finite() && sum_exp > 1e-30 {
+                f64::from(v - m).exp() * inv_sum
+            } else {
+                1.0 / (k as f64)
+            };
+            let p_prime = (one_minus_e * p + uniform).max(1e-30);
+            out[i * k + a] = p_prime.ln() as f32;
+        }
+    }
+    out
+}
+
+/// Derived Viterbi switch penalty from the uniform contamination floor `eps` and `min_frames`.
+pub fn penalty_for(k: usize, eps: f32, min_frames: f32) -> f32 {
+    let kf = (k.max(2)) as f32;
+    let e = eps.clamp(1e-6, 0.5);
+    min_frames.max(1.0) * ((1.0 - e + e / kf) / (e / kf)).ln() / 4.0
+}
+
+/// Compute mean luminance and luminance standard deviation `[mean, std]` from an RGBA8 frame
+/// using Rec. 601 luma `y = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0`.
+pub fn luma_stats(rgba: &[u8]) -> [f32; 2] {
+    let (pixels, _) = rgba.as_chunks::<4>();
+    if pixels.is_empty() {
+        return [0.0, 0.0];
+    }
+    let mut sum = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+    for px in pixels {
+        let y = (0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2])) / 255.0;
+        sum += y;
+        sum_sq += y * y;
+    }
+    let n = pixels.len() as f64;
+    let mean = sum / n;
+    let var = (sum_sq / n - mean * mean).max(0.0);
+    [mean as f32, var.sqrt() as f32]
+}
+
+/// **Step 1 (Sink-Aware Game-Only Saerens Prior-Shift EM):**
+/// Run `em_iters` (50) iterations of Saerens EM over `all = games + sinks`. Prune **only**
+/// `games` where `pi[j] < min_prior` while keeping all `sinks` active in every EM iteration so
+/// dark/lobby/launcher frames never inflate phantom games. Returns `(surviving_games, full_c_priors)`.
+pub fn discover_active(
+    logits: &[f32],
+    t: usize,
+    c: usize,
+    games: &[usize],
+    sinks: &[usize],
+    em_iters: usize,
+    min_prior: f32,
+) -> (Vec<usize>, Vec<f32>) {
+    let mut all: Vec<usize> = Vec::with_capacity(games.len() + sinks.len());
+    let mut seen = std::collections::HashSet::new();
+    for &idx in games {
+        if idx < c && seen.insert(idx) {
+            all.push(idx);
+        }
+    }
+    let n_games = all.len();
+    for &idx in sinks {
+        if idx < c && seen.insert(idx) {
+            all.push(idx);
+        }
+    }
+    let m = all.len();
+    if t == 0 || c == 0 || n_games == 0 || logits.len() < t.saturating_mul(c) {
+        return (Vec::new(), vec![0.0_f32; c]);
+    }
+
+    // Extract T × M logits over `games + sinks` and compute log_softmax strictly over them.
+    let mut sub_logits = vec![0.0_f32; t * m];
+    for i in 0..t {
+        for (col, &cls_idx) in all.iter().enumerate() {
+            sub_logits[i * m + col] = logits[i * c + cls_idx];
+        }
+    }
+    let log_q = log_softmax_rows(&sub_logits, t, m);
+
+    let mut pi = vec![1.0_f64 / (m as f64); m];
+    let mut log_pi = vec![0.0_f64; m];
+    let mut next_pi = vec![0.0_f64; m];
 
     for _ in 0..em_iters {
-        for j in 0..c {
+        for j in 0..m {
             log_pi[j] = if pi[j] > 1e-15 { pi[j].ln() } else { -100.0 };
             next_pi[j] = 0.0;
         }
         for i in 0..t {
-            let mut m = f64::NEG_INFINITY;
-            for j in 0..c {
-                let v = f64::from(log_q[i * c + j]) + log_pi[j];
-                if v > m {
-                    m = v;
+            let mut mx = f64::NEG_INFINITY;
+            for j in 0..m {
+                let v = f64::from(log_q[i * m + j]) + log_pi[j];
+                if v > mx {
+                    mx = v;
                 }
             }
-            if !m.is_finite() {
+            if !mx.is_finite() {
                 continue;
             }
             let mut denom = 0.0_f64;
-            for j in 0..c {
-                let v = f64::from(log_q[i * c + j]) + log_pi[j];
-                denom += (v - m).exp();
+            for j in 0..m {
+                let v = f64::from(log_q[i * m + j]) + log_pi[j];
+                denom += (v - mx).exp();
             }
             if denom > 1e-30 {
-                for j in 0..c {
-                    let v = f64::from(log_q[i * c + j]) + log_pi[j];
-                    next_pi[j] += (v - m).exp() / denom;
+                for j in 0..m {
+                    let v = f64::from(log_q[i * m + j]) + log_pi[j];
+                    next_pi[j] += (v - mx).exp() / denom;
                 }
             }
         }
         let inv_t = 1.0 / (t as f64);
-        for j in 0..c {
+        for j in 0..m {
             pi[j] = next_pi[j] * inv_t;
         }
     }
 
-    let pi_f32: Vec<f32> = pi.iter().map(|&p| p as f32).collect();
-    let thresh = f64::from(min_prior.max(0.0));
-    let mut active: Vec<usize> = (0..c).filter(|&j| pi[j] >= thresh).collect();
-    if active.is_empty()
-        && let Some((best_j, _)) = pi.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
-    {
-        active.push(best_j);
+    let mut full_priors = vec![0.0_f32; c];
+    for (col, &cls_idx) in all.iter().enumerate() {
+        full_priors[cls_idx] = pi[col] as f32;
     }
-    (active, pi_f32)
+
+    let thresh = f64::from(min_prior.max(0.0));
+    let mut active: Vec<usize> = all[..n_games]
+        .iter()
+        .enumerate()
+        .filter(|&(col, _)| pi[col] >= thresh)
+        .map(|(_, &cls_idx)| cls_idx)
+        .collect();
+    if active.is_empty()
+        && let Some((best_col, _)) = pi[..n_games].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+    {
+        active.push(all[best_col]);
+    }
+    (active, full_priors)
+}
+
+fn standardize_3d_features(feat: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let t = feat.len();
+    let mut f_mean = [0.0_f64; 3];
+    for row in feat {
+        for q in 0..3 {
+            f_mean[q] += f64::from(row[q]);
+        }
+    }
+    for m in &mut f_mean {
+        *m /= t.max(1) as f64;
+    }
+    let mut f_var = [0.0_f64; 3];
+    for row in feat {
+        for q in 0..3 {
+            let d = f64::from(row[q]) - f_mean[q];
+            f_var[q] += d * d;
+        }
+    }
+    // Floor luma standardization scales at 0.05 so near-constant brightness/contrast frames
+    // (when a VOD has no dark/loading screens) do not amplify 1% luma noise above the CLIP margin.
+    let min_sd = [1e-6_f64, 0.05, 0.05];
+    let mut f_sd = [1.0_f64; 3];
+    for q in 0..3 {
+        f_sd[q] = (f_var[q] / t.max(1) as f64).sqrt().max(min_sd[q]);
+    }
+    feat.iter()
+        .map(|row| {
+            [
+                ((f64::from(row[0]) - f_mean[0]) / f_sd[0]) as f32,
+                ((f64::from(row[1]) - f_mean[1]) / f_sd[1]) as f32,
+                ((f64::from(row[2]) - f_mean[2]) / f_sd[2]) as f32,
+            ]
+        })
+        .collect()
+}
+
+fn kmeans_3d_init(z: &[[f32; 3]], min_i: usize, max_i: usize) -> ([[f32; 3]; 2], Vec<usize>) {
+    let mut mu = [z[min_i], z[max_i]];
+    for _ in 0..20 {
+        let mut sums = [[0.0_f64; 3]; 2];
+        let mut cnts = [0usize; 2];
+        for row in z {
+            let d0: f32 = (0..3).map(|q| (row[q] - mu[0][q]).powi(2)).sum();
+            let d1: f32 = (0..3).map(|q| (row[q] - mu[1][q]).powi(2)).sum();
+            let cl = usize::from(d1 < d0);
+            cnts[cl] += 1;
+            for q in 0..3 {
+                sums[cl][q] += f64::from(row[q]);
+            }
+        }
+        for cl in 0..2 {
+            if cnts[cl] > 0 {
+                for q in 0..3 {
+                    mu[cl][q] = (sums[cl][q] / cnts[cl] as f64) as f32;
+                }
+            }
+        }
+        if mu[1][0] < mu[0][0] {
+            mu.swap(0, 1);
+        }
+    }
+    let lab = z
+        .iter()
+        .map(|row| {
+            let d0: f32 = (0..3).map(|q| (row[q] - mu[0][q]).powi(2)).sum();
+            let d1: f32 = (0..3).map(|q| (row[q] - mu[1][q]).powi(2)).sum();
+            usize::from(d1 < d0)
+        })
+        .collect();
+    (mu, lab)
+}
+
+fn cluster_3d_stats(z: &[[f32; 3]], labels: &[usize], fallback_mu: &[[f32; 3]; 2]) -> ([[f32; 3]; 2], [[f32; 3]; 2], [usize; 2]) {
+    let mut sums = [[0.0_f64; 3]; 2];
+    let mut cnts = [0usize; 2];
+    for (i, &cl) in labels.iter().enumerate() {
+        let b = cl.min(1);
+        cnts[b] += 1;
+        for q in 0..3 {
+            sums[b][q] += f64::from(z[i][q]);
+        }
+    }
+    let mut mus = [[0.0_f32; 3]; 2];
+    for cl in 0..2 {
+        if cnts[cl] > 0 {
+            for q in 0..3 {
+                mus[cl][q] = (sums[cl][q] / cnts[cl] as f64) as f32;
+            }
+        } else {
+            mus[cl] = fallback_mu[cl];
+        }
+    }
+    let mut vars = [[0.0_f64; 3]; 2];
+    for (i, &cl) in labels.iter().enumerate() {
+        let b = cl.min(1);
+        for q in 0..3 {
+            let d = f64::from(z[i][q] - mus[b][q]);
+            vars[b][q] += d * d;
+        }
+    }
+    let mut out_vars = [[1e-2_f32; 3]; 2];
+    for cl in 0..2 {
+        if cnts[cl] > 1 {
+            for q in 0..3 {
+                out_vars[cl][q] = ((vars[cl][q] / cnts[cl] as f64) as f32).max(1e-4);
+            }
+        }
+    }
+    (mus, out_vars, cnts)
+}
+
+fn orient_nongame_cluster(mus: &mut [[f32; 3]; 2], vars: &mut [[f32; 3]; 2], cnts: &mut [usize; 2], lab: &mut [usize]) {
+    if mus[1][0] < mus[0][0] {
+        mus.swap(0, 1);
+        vars.swap(0, 1);
+        cnts.swap(0, 1);
+        for v in lab {
+            *v = 1 - *v;
+        }
+    }
+}
+
+/// **Step 2 (3D Relative Non-Game Mask — Diagonal Gaussian Hard-EM + Binary Viterbi):**
+/// Constructs 3D features `f[i] = [(max_nongame_logit - max_active_game_logit) / logit_scale,
+/// luma[i][0], luma[i][1]]` where `nongame = jc + sinks`, standardizes all 3 dimensions, runs
+/// 20 iterations of 3D Euclidean 2-means followed by 15 iterations of 3D diagonal Gaussian hard-EM
+/// + `robust_logp` + binary `viterbi` (`penalty_for(2, eps, min_frames)`).
+///
+/// Ensures cluster `1` has higher `mu[1][0]`, computes 3D `dprime`, and returns `Some(mask)` only
+/// when `dprime >= 2.0` and `cnt >= min_frames`.
+#[allow(clippy::too_many_arguments)]
+pub fn nongame_mask(
+    l0: &[f32],
+    luma: &[[f32; 2]],
+    t: usize,
+    c: usize,
+    nongame: &[usize],
+    active_games: &[usize],
+    logit_scale: f32,
+    eps: f32,
+    min_frames: f32,
+) -> Option<Vec<bool>> {
+    if t < 4
+        || c == 0
+        || nongame.is_empty()
+        || active_games.is_empty()
+        || l0.len() < t.saturating_mul(c)
+        || luma.len() < t
+        || !logit_scale.is_finite()
+        || logit_scale <= 1e-6
+    {
+        return None;
+    }
+
+    let mut feat = vec![[0.0_f32; 3]; t];
+    for i in 0..t {
+        let row = &l0[i * c..(i + 1) * c];
+        let best_ng = nongame
+            .iter()
+            .filter_map(|&idx| row.get(idx).copied())
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let best_g = active_games
+            .iter()
+            .filter_map(|&idx| row.get(idx).copied())
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let rel = if best_ng.is_finite() && best_g.is_finite() { (best_ng - best_g) / logit_scale } else { 0.0 };
+        let lm = if luma[i][0].is_finite() { luma[i][0] } else { 0.5 };
+        let ls = if luma[i][1].is_finite() { luma[i][1] } else { 0.2 };
+        feat[i] = [rel, lm, ls];
+    }
+
+    let z = standardize_3d_features(&feat);
+    let (mut min_i, mut max_i) = (0usize, 0usize);
+    for i in 1..t {
+        if z[i][0] < z[min_i][0] {
+            min_i = i;
+        }
+        if z[i][0] > z[max_i][0] {
+            max_i = i;
+        }
+    }
+    if (z[max_i][0] - z[min_i][0]).abs() < 1e-4 {
+        vod_seg_log("nongame: mu0=[0.0, 0.0, 0.0] mu1=[0.0, 0.0, 0.0] dprime=0.00 frames=0");
+        return None;
+    }
+
+    let (mu, mut lab) = kmeans_3d_init(&z, min_i, max_i);
+    let bin_pen = penalty_for(2, eps, min_frames);
+    let mut sc = vec![0.0_f32; t * 2];
+
+    for _ in 0..15 {
+        let (mut mus, mut vars, mut cnts) = cluster_3d_stats(&z, &lab, &mu);
+        if cnts[0] == 0 || cnts[1] == 0 {
+            break;
+        }
+        orient_nongame_cluster(&mut mus, &mut vars, &mut cnts, &mut lab);
+        let ws = [
+            (cnts[0] as f32 / t as f32).clamp(1e-3, 1.0 - 1e-3),
+            (cnts[1] as f32 / t as f32).clamp(1e-3, 1.0 - 1e-3),
+        ];
+        for i in 0..t {
+            for cl in 0..2 {
+                let mut lp = ws[cl].ln();
+                for q in 0..3 {
+                    let sg = vars[cl][q].sqrt();
+                    let zz = (z[i][q] - mus[cl][q]) / sg;
+                    lp -= sg.ln() + 0.5 * zz * zz;
+                }
+                sc[i * 2 + cl] = lp;
+            }
+        }
+        let bin_logp = robust_logp(&sc, t, 2, eps);
+        let (new_lab, _) = viterbi(&bin_logp, t, 2, bin_pen);
+        if new_lab == lab {
+            break;
+        }
+        lab = new_lab;
+    }
+
+    let (mut mus, mut vars, mut cnts) = cluster_3d_stats(&z, &lab, &mu);
+    orient_nongame_cluster(&mut mus, &mut vars, &mut cnts, &mut lab);
+    let dprime_sq: f32 = (0..3)
+        .map(|q| {
+            let pooled_var = ((vars[0][q] + vars[1][q]) * 0.5).max(1e-6);
+            (mus[1][q] - mus[0][q]).powi(2) / pooled_var
+        })
+        .sum();
+    let dprime = dprime_sq.max(0.0).sqrt();
+    let cnt1 = cnts[1];
+
+    vod_seg_log(&format!(
+        "nongame: mu0={:?} mu1={:?} dprime={dprime:.2} frames={cnt1}",
+        mus[0], mus[1]
+    ));
+    if dprime >= 2.0 && (cnt1 as f32) >= min_frames {
+        Some(lab.into_iter().map(|v| v == 1).collect())
+    } else {
+        None
+    }
 }
 
 /// **Viterbi Decoding (`O(T * K)`):**
@@ -2162,40 +2552,50 @@ fn labels_to_segments(labels: &[usize], active_ids: &[usize]) -> Vec<VodSegment>
     segs
 }
 
-/// **4-Step VOD Segmentation Pipeline:**
-/// 1. Saerens Prior-Shift EM (`discover_active`, 50 iters) estimates whole-VOD class priors `π_c`
-///    and prunes inactive classes (`π_c < min_prior`).
-/// 2. Viterbi decoding (`viterbi`) over `log_softmax` with symmetric switch penalty
-///    `penalty = min_frames * margin_nats`.
-/// 3. Online VOD Prototype Adaptation (`proto_iters = 2`): updates each surviving prototype via
-///    `l2norm(text_active[j] + alpha * l2norm(mean(img | label == j)))` (`alpha = 2.0`), filtering
-///    BOTH `protos` and `text_active` by `alive` indices whenever a class drops to 0 frames.
-/// 4. Final Viterbi decoding + `±1` frame boundary refinement.
+/// **Two-Layer VOD Segmentation Pipeline (Sink-Aware Game EM + 3D Non-Game Mask):**
+/// 1. Sink-aware Saerens Prior-Shift EM (`discover_active`, 50 iters) over `games + sinks`
+///    (pruning only `games` below `min_prior`, keeping all `sinks` in every iteration).
+/// 2. 3D Relative Non-Game Mask (`nongame_mask`) over `[(max_nongame - max_game) / scale,
+///    luma_mean, luma_std]` via 3D 2-means + 3D diagonal Gaussian hard-EM + binary Viterbi.
+/// 3. Game Viterbi over `robust_logp` with masked frames set to neutral `-(k as f32).ln()`,
+///    followed by `proto_iters = 2` unmasked prototype adaptation (`!mask[i]`), filtering both
+///    `protos` and `text_act` by `alive` indices.
+/// 4. Overlay `jc.unwrap_or(sinks[0])` where `mask[i]` is true over `active[path[i]]`, refine
+///    `±1` step boundaries, and merge contiguous runs into `Vec<VodSegment>`.
 #[allow(clippy::too_many_arguments)]
 pub fn segment_vod(
     img_embs: &[f32],
+    luma: &[[f32; 2]],
     text_protos: &[f32],
     class_names: &[String],
+    games: &[usize],
+    jc: Option<usize>,
+    sinks: &[usize],
     t: usize,
     c: usize,
     d: usize,
-    step_sec: f64,
-    total_vod_secs: f64,
-    cfg: &SegmentVodConfig,
+    params: &SegParams,
 ) -> Vec<VodSegment> {
-    if t == 0 || c == 0 || d == 0 || img_embs.len() < t.saturating_mul(d) || text_protos.len() < c.saturating_mul(d) {
+    if t == 0
+        || c == 0
+        || d == 0
+        || img_embs.len() < t.saturating_mul(d)
+        || text_protos.len() < c.saturating_mul(d)
+        || luma.len() < t
+    {
         return Vec::new();
     }
-    let min_chapter_secs = (total_vod_secs * 0.12).clamp(5.0, 300.0);
-    let min_frames = (min_chapter_secs / step_sec.max(0.1)).max(1.0);
-    let min_prior = (min_frames / (t as f64)).max(0.005) as f32;
-    let switch_penalty = (min_frames as f32) * cfg.margin_nats;
+    let min_frames = (params.min_chapter_secs / params.step_secs.max(0.1)).max(1.0);
+    let min_prior = (min_frames / (t as f32)).max(0.005);
 
-    // Step 1: Saerens Prior-Shift EM over all C classes.
-    let full_logits = cosine_logits(img_embs, text_protos, t, c, d, cfg.logit_scale);
-    let (mut active_ids, priors) = discover_active(&full_logits, t, c, cfg.em_iters, min_prior);
+    // Compute initial T × C cosine logits once.
+    let l0 = cosine_logits(img_embs, text_protos, t, c, d, params.logit_scale);
+
+    // Step 1: Sink-aware Saerens EM over `games + sinks` (pruning only `games`).
+    let (mut active_ids, priors) = discover_active(&l0, t, c, games, sinks, params.em_iters, min_prior);
+    let label_cls = jc.or_else(|| sinks.first().copied());
     if active_ids.is_empty() {
-        return Vec::new();
+        return label_cls.map_or_else(Vec::new, |cls| vec![VodSegment { start_frame: 0, end_frame: t, class_idx: cls }]);
     }
 
     let surviving_summary: Vec<String> = active_ids
@@ -2206,33 +2606,59 @@ pub fn segment_vod(
             format!("{name}={p:.4}")
         })
         .collect();
-    vod_debug_log(&format!(
-        "segment_vod_em: T={t} C={c} min_chapter={min_chapter_secs:.1}s min_frames={min_frames:.1} min_prior={min_prior:.4} penalty={switch_penalty:.2} active=[{}]",
+    vod_seg_log(&format!(
+        "discover_active: T={t} C={c} games={} sinks={} min_chapter={:.1}s min_frames={min_frames:.1} min_prior={min_prior:.4} priors=[{}]",
+        games.len(),
+        sinks.len(),
+        params.min_chapter_secs,
         surviving_summary.join(", ")
     ));
 
-    let mut k = active_ids.len();
-    let mut text_active = Vec::with_capacity(k * d);
-    for &idx in &active_ids {
-        text_active.extend_from_slice(&text_protos[idx * d..(idx + 1) * d]);
+    // Step 2: 3D Relative Non-Game Mask (`nongame = jc + sinks`).
+    let mut nongame: Vec<usize> = Vec::with_capacity(sinks.len() + 1);
+    if let Some(jc_idx) = jc {
+        nongame.push(jc_idx);
     }
-    let mut protos = text_active.clone();
+    nongame.extend_from_slice(sinks);
+    let mask_opt = nongame_mask(&l0, luma, t, c, &nongame, &active_ids, params.logit_scale, params.eps, min_frames);
+    let mask: Vec<bool> = mask_opt.unwrap_or_else(|| vec![false; t]);
 
-    // Step 2: Initial Viterbi on active text prototypes.
-    let active_logits = cosine_logits(img_embs, &protos, t, k, d, cfg.logit_scale);
-    let mut log_probs = log_softmax_rows(&active_logits, t, k);
-    let (mut labels, mut mean_ln_p) = viterbi(&log_probs, t, k, switch_penalty);
-    let seg_count_0 = labels_to_segments(&labels, &active_ids).len();
-    vod_debug_log(&format!(
+    // Step 3: Game Viterbi + Unmasked Online Prototype Adaptation.
+    let mut k = active_ids.len();
+    let mut text_act = Vec::with_capacity(k * d);
+    for &idx in &active_ids {
+        text_act.extend_from_slice(&text_protos[idx * d..(idx + 1) * d]);
+    }
+    let mut protos = text_act.clone();
+
+    let apply_mask_neutral = |logp: &mut [f32], k_cur: usize| {
+        let neutral = -(k_cur.max(1) as f32).ln();
+        for (i, &is_ng) in mask.iter().enumerate() {
+            if is_ng {
+                for a in 0..k_cur {
+                    logp[i * k_cur + a] = neutral;
+                }
+            }
+        }
+    };
+
+    let active_logits = cosine_logits(img_embs, &protos, t, k, d, params.logit_scale);
+    let mut log_probs = robust_logp(&active_logits, t, k, params.eps);
+    apply_mask_neutral(&mut log_probs, k);
+    let (mut path, mut mean_ln_p) = viterbi(&log_probs, t, k, penalty_for(k, params.eps, min_frames));
+    let seg_count_0 = labels_to_segments(&path, &active_ids).len();
+    vod_seg_log(&format!(
         "segment_vod_iter[0]: active_k={k} segments={seg_count_0} mean_ln_p={mean_ln_p:.4}"
     ));
 
-    // Step 3: Online VOD Prototype Adaptation (`proto_iters = 2`, `alpha = 2.0`).
-    for iter in 0..cfg.proto_iters {
+    for iter in 0..params.proto_iters {
         let mut counts = vec![0usize; k];
         let mut mean_imgs = vec![0.0_f32; k * d];
         for i in 0..t {
-            let cls = labels[i];
+            if mask[i] {
+                continue;
+            }
+            let cls = path[i];
             if cls < k {
                 counts[cls] += 1;
                 let img = &img_embs[i * d..(i + 1) * d];
@@ -2246,15 +2672,14 @@ pub fn segment_vod(
         if alive.is_empty() {
             break;
         }
-        // Filter BOTH `active_ids`, `text_active`, AND `protos` by `alive`.
         let new_k = alive.len();
         let mut new_active_ids = Vec::with_capacity(new_k);
-        let mut new_text_active = Vec::with_capacity(new_k * d);
+        let mut new_text_act = Vec::with_capacity(new_k * d);
         let mut new_protos = Vec::with_capacity(new_k * d);
         for &old_j in &alive {
             new_active_ids.push(active_ids[old_j]);
-            let txt = &text_active[old_j * d..(old_j + 1) * d];
-            new_text_active.extend_from_slice(txt);
+            let txt = &text_act[old_j * d..(old_j + 1) * d];
+            new_text_act.extend_from_slice(txt);
 
             let mut mu = mean_imgs[old_j * d..(old_j + 1) * d].to_vec();
             let inv_n = 1.0 / (counts[old_j] as f32);
@@ -2265,31 +2690,93 @@ pub fn segment_vod(
 
             let mut adapted = vec![0.0_f32; d];
             for q in 0..d {
-                adapted[q] = txt[q] + cfg.alpha * mu[q];
+                adapted[q] = txt[q] + params.proto_alpha * mu[q];
             }
             l2_norm_in_place(&mut adapted);
             new_protos.extend_from_slice(&adapted);
         }
         active_ids = new_active_ids;
-        text_active = new_text_active;
+        text_act = new_text_act;
         protos = new_protos;
         k = new_k;
 
-        let iter_logits = cosine_logits(img_embs, &protos, t, k, d, cfg.logit_scale);
-        log_probs = log_softmax_rows(&iter_logits, t, k);
-        let (next_labels, next_mean_ln_p) = viterbi(&log_probs, t, k, switch_penalty);
-        labels = next_labels;
+        let iter_logits = cosine_logits(img_embs, &protos, t, k, d, params.logit_scale);
+        log_probs = robust_logp(&iter_logits, t, k, params.eps);
+        apply_mask_neutral(&mut log_probs, k);
+        let (next_path, next_mean_ln_p) = viterbi(&log_probs, t, k, penalty_for(k, params.eps, min_frames));
+        path = next_path;
         mean_ln_p = next_mean_ln_p;
-        let seg_count = labels_to_segments(&labels, &active_ids).len();
-        vod_debug_log(&format!(
+        let seg_count = labels_to_segments(&path, &active_ids).len();
+        vod_seg_log(&format!(
             "segment_vod_iter[{}]: active_k={k} segments={seg_count} mean_ln_p={mean_ln_p:.4}",
             iter + 1
         ));
     }
 
-    // Step 4: ±1 frame boundary refinement and segment extraction.
-    refine_boundaries_one_step(&mut labels, &log_probs, k);
-    let segs = labels_to_segments(&labels, &active_ids);
+    // Step 4: Overlay Assembly (`label_cls = jc.unwrap_or(sinks[0])` where `mask[i]` is true)
+    // + ±1 boundary refinement.
+    refine_boundaries_one_step(&mut path, &log_probs, k);
+
+    let mut overlay_ids = active_ids.clone();
+    let ng_local = if let Some(lbl_idx) = label_cls
+        && mask.iter().any(|&m| m)
+    {
+        let pos = overlay_ids.len();
+        overlay_ids.push(lbl_idx);
+        Some(pos)
+    } else {
+        None
+    };
+
+    let mut final_labels: Vec<usize> = (0..t)
+        .map(|i| {
+            if let Some(ng_pos) = ng_local
+                && mask[i]
+            {
+                ng_pos
+            } else {
+                path[i]
+            }
+        })
+        .collect();
+
+    if ng_local.is_some() {
+        let ok_k = overlay_ids.len();
+        let mut overlay_protos = protos;
+        if let Some(lbl_idx) = label_cls {
+            overlay_protos.extend_from_slice(&text_protos[lbl_idx * d..(lbl_idx + 1) * d]);
+        }
+        let overlay_logits = cosine_logits(img_embs, &overlay_protos, t, ok_k, d, params.logit_scale);
+        let overlay_logp = robust_logp(&overlay_logits, t, ok_k, params.eps);
+        for i in 1..t {
+            if final_labels[i] != final_labels[i - 1]
+                && Some(final_labels[i]) != ng_local
+                && Some(final_labels[i - 1]) != ng_local
+            {
+                let left_cls = final_labels[i - 1];
+                let right_cls = final_labels[i];
+                let can_left = i >= 2 && final_labels[i - 2] == left_cls;
+                let can_right = i + 1 < t && final_labels[i + 1] == right_cls;
+                let gain_left = if can_left {
+                    overlay_logp[(i - 1) * ok_k + right_cls] - overlay_logp[(i - 1) * ok_k + left_cls]
+                } else {
+                    0.0
+                };
+                let gain_right = if can_right {
+                    overlay_logp[i * ok_k + left_cls] - overlay_logp[i * ok_k + right_cls]
+                } else {
+                    0.0
+                };
+                if gain_left > 0.0 && gain_left >= gain_right {
+                    final_labels[i - 1] = right_cls;
+                } else if gain_right > 0.0 {
+                    final_labels[i] = left_cls;
+                }
+            }
+        }
+    }
+
+    let segs = labels_to_segments(&final_labels, &overlay_ids);
     let final_summary: Vec<String> = segs
         .iter()
         .map(|s| {
@@ -2297,8 +2784,1102 @@ pub fn segment_vod(
             format!("{name}[{}..{}]", s.start_frame, s.end_frame)
         })
         .collect();
-    vod_debug_log(&format!("segment_vod_final: segments={} [{}]", segs.len(), final_summary.join(", ")));
+    vod_seg_log(&format!("segment_vod_final: segments={} [{}]", segs.len(), final_summary.join(", ")));
     segs
+}
+
+/// A contiguous VOD chapter segment returned by Cluster-First [`segment_vod_cf`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CfSegment {
+    pub start_frame: usize,
+    pub end_frame: usize,
+    pub cluster_id: usize,
+    /// Matched catalog class index, or `None` when the cluster did not pass the
+    /// anti-phantom naming gate (`z >= 2.5 && votes >= 0.50`) and should be emitted as `"Break / Lobby"`.
+    pub class_idx: Option<usize>,
+    /// Raw (uncentered) L2-normalized mean CLIP image embedding for this cluster.
+    pub centroid: Vec<f32>,
+}
+
+/// Deterministic 64-bit LCG for reproducible spherical `kmeans++` restarts.
+struct Lcg(u64);
+
+impl Lcg {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        ((self.next_u64() >> 40) as f32) / ((1u32 << 24) as f32)
+    }
+
+    fn next_usize(&mut self, bound: usize) -> usize {
+        if bound <= 1 { 0 } else { (self.next_u64() as usize) % bound }
+    }
+}
+
+fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        if x.is_finite() && y.is_finite() {
+            acc += f64::from(x) * f64::from(y);
+        }
+    }
+    acc as f32
+}
+
+/// Subtract the VOD-wide mean CLIP embedding from every frame embedding (eliminating persistent
+/// webcam/overlay bias) and re-normalize each row with L2 normalization.
+pub fn center_norm(img: &[f32], t: usize, d: usize) -> Vec<f32> {
+    if t == 0 || d == 0 || img.len() < t.saturating_mul(d) {
+        return Vec::new();
+    }
+    let mut mean = vec![0.0_f64; d];
+    for i in 0..t {
+        let row = &img[i * d..(i + 1) * d];
+        for q in 0..d {
+            if row[q].is_finite() {
+                mean[q] += f64::from(row[q]);
+            }
+        }
+    }
+    let inv_t = 1.0 / (t as f64);
+    for m in &mut mean {
+        *m *= inv_t;
+    }
+    let mut out = vec![0.0_f32; t * d];
+    for i in 0..t {
+        let src = &img[i * d..(i + 1) * d];
+        let dst = &mut out[i * d..(i + 1) * d];
+        for q in 0..d {
+            let v = if src[q].is_finite() { f64::from(src[q]) } else { 0.0 };
+            dst[q] = (v - mean[q]) as f32;
+        }
+        l2_norm_in_place(dst);
+    }
+    out
+}
+
+fn kmeans_pp_init_centroids(x: &[f32], t: usize, d: usize, k: usize, rng: &mut Lcg) -> Vec<f32> {
+    let mut centroids = vec![0.0_f32; k * d];
+    let first = rng.next_usize(t);
+    centroids[0..d].copy_from_slice(&x[first * d..(first + 1) * d]);
+    let mut min_dist_sq = vec![f32::MAX; t];
+
+    for c_idx in 1..k {
+        let prev = &centroids[(c_idx - 1) * d..c_idx * d];
+        let mut total_w = 0.0_f64;
+        let mut far_idx = 0usize;
+        let mut far_d = -1.0_f32;
+        for i in 0..t {
+            let dist = (1.0 - dot_f32(&x[i * d..(i + 1) * d], prev)).max(0.0);
+            let d2 = dist * dist;
+            if d2 < min_dist_sq[i] {
+                min_dist_sq[i] = d2;
+            }
+            if min_dist_sq[i] > far_d {
+                far_d = min_dist_sq[i];
+                far_idx = i;
+            }
+            total_w += f64::from(min_dist_sq[i]);
+        }
+        let chosen = if total_w > 1e-12 {
+            let target = f64::from(rng.next_f32()) * total_w;
+            let mut acc = 0.0_f64;
+            let mut pick = far_idx;
+            for (i, &w) in min_dist_sq.iter().enumerate() {
+                acc += f64::from(w);
+                if acc >= target {
+                    pick = i;
+                    break;
+                }
+            }
+            pick
+        } else {
+            far_idx
+        };
+        centroids[c_idx * d..(c_idx + 1) * d].copy_from_slice(&x[chosen * d..(chosen + 1) * d]);
+    }
+    centroids
+}
+
+fn spherical_kmeans_pp_single(x: &[f32], t: usize, d: usize, k: usize, rng: &mut Lcg) -> (Vec<f32>, Vec<usize>, f64) {
+    let mut centroids = kmeans_pp_init_centroids(x, t, d, k, rng);
+    let mut assign = vec![0usize; t];
+    let mut best_sims = vec![0.0_f32; t];
+    let mut sums = vec![0.0_f64; k * d];
+    let mut counts = vec![0usize; k];
+
+    for _ in 0..30 {
+        let mut changed = false;
+        for i in 0..t {
+            let row = &x[i * d..(i + 1) * d];
+            let mut best_c = 0usize;
+            let mut best_s = f32::NEG_INFINITY;
+            for c_idx in 0..k {
+                let s = dot_f32(row, &centroids[c_idx * d..(c_idx + 1) * d]);
+                if s > best_s {
+                    best_s = s;
+                    best_c = c_idx;
+                }
+            }
+            if assign[i] != best_c {
+                assign[i] = best_c;
+                changed = true;
+            }
+            best_sims[i] = best_s;
+        }
+
+        sums.fill(0.0);
+        counts.fill(0);
+        for i in 0..t {
+            let c_idx = assign[i];
+            counts[c_idx] += 1;
+            let row = &x[i * d..(i + 1) * d];
+            let dst = &mut sums[c_idx * d..(c_idx + 1) * d];
+            for q in 0..d {
+                dst[q] += f64::from(row[q]);
+            }
+        }
+        for c_idx in 0..k {
+            if counts[c_idx] > 0 {
+                let dst = &mut centroids[c_idx * d..(c_idx + 1) * d];
+                let src = &sums[c_idx * d..(c_idx + 1) * d];
+                for q in 0..d {
+                    dst[q] = src[q] as f32;
+                }
+                l2_norm_in_place(dst);
+            } else {
+                // Re-seed empty cluster to the frame with lowest similarity to its current centroid.
+                let worst_i = best_sims
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(b.1))
+                    .map_or(0, |(idx, _)| idx);
+                centroids[c_idx * d..(c_idx + 1) * d].copy_from_slice(&x[worst_i * d..(worst_i + 1) * d]);
+                best_sims[worst_i] = 1.0;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let obj: f64 = best_sims.iter().map(|&v| f64::from(v)).sum();
+    (centroids, assign, obj)
+}
+
+fn cosine_silhouette(x: &[f32], assign: &[usize], t: usize, d: usize, k: usize) -> f32 {
+    if t < 2 || k < 2 {
+        return 0.0;
+    }
+    let sub_n = t.min(600);
+    let sub_idx: Vec<usize> = (0..sub_n).map(|m| (m * t) / sub_n).collect();
+    let mut cl_counts = vec![0usize; k];
+    for &idx in &sub_idx {
+        if let Some(&c_id) = assign.get(idx)
+            && c_id < k
+        {
+            cl_counts[c_id] += 1;
+        }
+    }
+    let mut sum_s = 0.0_f64;
+    let mut valid = 0usize;
+    let mut dist_sums = vec![0.0_f64; k];
+    for (u_pos, &i) in sub_idx.iter().enumerate() {
+        let ci = assign[i];
+        dist_sums.fill(0.0);
+        let xi = &x[i * d..(i + 1) * d];
+        for (v_pos, &j) in sub_idx.iter().enumerate() {
+            if u_pos == v_pos {
+                continue;
+            }
+            let cj = assign[j];
+            let dist = (1.0 - dot_f32(xi, &x[j * d..(j + 1) * d])).max(0.0);
+            dist_sums[cj] += f64::from(dist);
+        }
+        let a = if cl_counts[ci] > 1 { dist_sums[ci] / ((cl_counts[ci] - 1) as f64) } else { 0.0 };
+        let mut b = f64::INFINITY;
+        for c_id in 0..k {
+            if c_id != ci && cl_counts[c_id] > 0 {
+                let mean_d = dist_sums[c_id] / (cl_counts[c_id] as f64);
+                if mean_d < b {
+                    b = mean_d;
+                }
+            }
+        }
+        if b.is_finite() {
+            let denom = a.max(b).max(1e-6);
+            sum_s += (b - a) / denom;
+            valid += 1;
+        }
+    }
+    if valid == 0 { 0.0 } else { (sum_s / (valid as f64)) as f32 }
+}
+
+/// Select the optimal number of visual scene clusters `k` in `2..=kmax.min(t / 2)` using
+/// 5-restart spherical `kmeans++` (`30` iters) + cosine silhouette on `<= 600` strided frames.
+/// Discards any `k` with a cluster smaller than `min_frames`, and picks the smallest `k` within
+/// `0.9 * best_silhouette` (falling back to `k = 1` if `best_silhouette < 0.05`).
+pub fn choose_k(x: &[f32], t: usize, d: usize, min_frames: f32, kmax: usize) -> (usize, Vec<f32>, f32) {
+    let single_centroid = || {
+        let mut mu = vec![0.0_f32; d];
+        for i in 0..t {
+            for q in 0..d {
+                mu[q] += x[i * d + q];
+            }
+        }
+        l2_norm_in_place(&mut mu);
+        mu
+    };
+
+    if t < 2 || d == 0 || x.len() < t.saturating_mul(d) {
+        vod_seg_log("choose_k: k=1 silhouette=0.0000");
+        return (1, single_centroid(), 0.0);
+    }
+    let max_k = kmax.min(t / 2);
+    if max_k < 2 {
+        vod_seg_log("choose_k: k=1 silhouette=0.0000");
+        return (1, single_centroid(), 0.0);
+    }
+
+    let mut candidates: Vec<(usize, Vec<f32>, f32)> = Vec::new();
+    let mut best_sil = f32::NEG_INFINITY;
+
+    for k in 2..=max_k {
+        let mut best_obj = f64::NEG_INFINITY;
+        let mut best_mu = Vec::new();
+        let mut best_assign = Vec::new();
+        for restart in 0..5u64 {
+            let seed = 0x517c_c1b7_2722_0a95_u64
+                ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ restart.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mut rng = Lcg::new(seed);
+            let (mu, assign, obj) = spherical_kmeans_pp_single(x, t, d, k, &mut rng);
+            if obj > best_obj {
+                best_obj = obj;
+                best_mu = mu;
+                best_assign = assign;
+            }
+        }
+        let mut counts = vec![0usize; k];
+        for &c_id in &best_assign {
+            if c_id < k {
+                counts[c_id] += 1;
+            }
+        }
+        if counts.iter().any(|&cnt| (cnt as f32) < min_frames) {
+            continue;
+        }
+        let sil = cosine_silhouette(x, &best_assign, t, d, k);
+        if sil > best_sil {
+            best_sil = sil;
+        }
+        candidates.push((k, best_mu, sil));
+    }
+
+    if candidates.is_empty() || !best_sil.is_finite() || best_sil < 0.05 {
+        let logged = if best_sil.is_finite() { best_sil } else { 0.0 };
+        vod_seg_log(&format!("choose_k: k=1 silhouette={logged:.4}"));
+        return (1, single_centroid(), logged);
+    }
+
+    let threshold = 0.9 * best_sil;
+    let chosen = candidates
+        .into_iter()
+        .find(|(_, _, sil)| *sil >= threshold)
+        .unwrap_or_else(|| (1, single_centroid(), best_sil));
+    vod_seg_log(&format!("choose_k: k={} silhouette={:.4}", chosen.0, chosen.2));
+    chosen
+}
+
+fn median_f32(vals: &mut [f32]) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(f32::total_cmp);
+    let mid = vals.len() / 2;
+    if vals.len() % 2 == 1 { vals[mid] } else { 0.5 * (vals[mid - 1] + vals[mid]) }
+}
+
+fn score_emb_for_class(
+    emb: &[f32],
+    cls_idx: usize,
+    text_protos: &[f32],
+    class_names: &[String],
+    d: usize,
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+) -> f32 {
+    let mut best = dot_f32(emb, &text_protos[cls_idx * d..(cls_idx + 1) * d]);
+    if let Some(name) = class_names.get(cls_idx) {
+        for vp in visual_protos.prototypes_for(name) {
+            if vp.len() == d {
+                let s = dot_f32(emb, vp);
+                if s > best {
+                    best = s;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Name a single visual cluster from its raw (uncentered) CLIP embeddings without hallucinating
+/// phantom games. Accepts `Some(best_game)` only when `z >= 2.5` against the full game catalog
+/// AND `votes >= 0.50` across the cluster's frames.
+#[allow(clippy::too_many_arguments)]
+pub fn name_cluster(
+    img_embs: &[f32],
+    frames: &[usize],
+    d: usize,
+    text_protos: &[f32],
+    class_names: &[String],
+    all_games: &[usize],
+    cands: &[usize],
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+) -> (Option<usize>, Vec<f32>) {
+    if frames.is_empty() || d == 0 || cands.is_empty() {
+        return (None, vec![0.0_f32; d]);
+    }
+    // Raw (uncentered) L2-normalized mean vector `m` of the cluster's frames.
+    let mut mean_acc = vec![0.0_f64; d];
+    for &i in frames {
+        let row = &img_embs[i * d..(i + 1) * d];
+        for q in 0..d {
+            if row[q].is_finite() {
+                mean_acc[q] += f64::from(row[q]);
+            }
+        }
+    }
+    let mut m: Vec<f32> = mean_acc.iter().map(|&v| v as f32).collect();
+    l2_norm_in_place(&mut m);
+
+    // Compute catalog mean & std across all catalog games (so `z` stays calibrated even when `cands` is a short allowlist).
+    let stats_pool = if all_games.is_empty() { cands } else { all_games };
+    let mut pool_scores = Vec::with_capacity(stats_pool.len());
+    for &g in stats_pool {
+        pool_scores.push(score_emb_for_class(&m, g, text_protos, class_names, d, visual_protos));
+    }
+    let pool_mean = pool_scores.iter().map(|&v| f64::from(v)).sum::<f64>() / (pool_scores.len().max(1) as f64);
+    let pool_var = pool_scores
+        .iter()
+        .map(|&v| {
+            let diff = f64::from(v) - pool_mean;
+            diff * diff
+        })
+        .sum::<f64>()
+        / (pool_scores.len().max(1) as f64);
+    let pool_std = pool_var.sqrt().max(1e-6);
+
+    // Find best candidate among `cands`.
+    let mut best_game = cands[0];
+    let mut best_score = f32::NEG_INFINITY;
+    for &g in cands {
+        let sc = score_emb_for_class(&m, g, text_protos, class_names, d, visual_protos);
+        if sc > best_score {
+            best_score = sc;
+            best_game = g;
+        }
+    }
+    let z = ((f64::from(best_score) - pool_mean) / pool_std) as f32;
+
+    // Frame-level vote fraction: fraction of frames in the cluster whose top-1 among `cands` equals `best_game`.
+    let mut vote_hits = 0usize;
+    for &i in frames {
+        let row = &img_embs[i * d..(i + 1) * d];
+        let mut top_g = cands[0];
+        let mut top_s = f32::NEG_INFINITY;
+        for &g in cands {
+            let sc = score_emb_for_class(row, g, text_protos, class_names, d, visual_protos);
+            if sc > top_s {
+                top_s = sc;
+                top_g = g;
+            }
+        }
+        if top_g == best_game {
+            vote_hits += 1;
+        }
+    }
+    let votes = (vote_hits as f32) / (frames.len() as f32);
+    let accepted = z >= 2.5 && votes >= 0.50;
+    let best_name = class_names.get(best_game).map_or("?", String::as_str);
+    vod_seg_log(&format!(
+        "name_cluster: best_game={best_name} z={z:.2} votes={votes:.2} frames={} accepted={accepted}",
+        frames.len()
+    ));
+
+    (accepted.then_some(best_game), m)
+}
+
+/// **Cluster-First VOD Segmentation Pipeline (`segment_vod_cf`):**
+/// 1. `center_norm`: subtract VOD-wide mean CLIP embedding and re-normalize to strip persistent webcam/overlay bias.
+/// 2. `choose_k`: 5-restart spherical `kmeans++` (`k = 2..=8`) + cosine silhouette (`<= 600` strided frames).
+/// 3. Self-calibrated Viterbi: `scale = 2.0 / median(top1 - top2).max(1e-3)` -> `robust_logp` -> `viterbi` -> `±1` boundary refinement.
+/// 4. Anti-phantom `name_cluster`: score each cluster's raw L2-normalized mean against visual prototypes + text embeddings,
+///    accepting a game name only if `z >= 2.5 && votes >= 0.50` (otherwise `None` -> `"Break / Lobby"`).
+/// 5. Merge adjacent segments with the same named game (and unnamed segments only within the same `cluster_id`).
+#[allow(clippy::too_many_arguments)]
+pub fn segment_vod_cf(
+    img_embs: &[f32],
+    text_protos: &[f32],
+    class_names: &[String],
+    all_games: &[usize],
+    cands: &[usize],
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+    t: usize,
+    c: usize,
+    d: usize,
+    params: &SegParams,
+) -> Vec<CfSegment> {
+    if t == 0 || c == 0 || d == 0 || img_embs.len() < t.saturating_mul(d) || text_protos.len() < c.saturating_mul(d) {
+        return Vec::new();
+    }
+    let min_frames = (params.min_chapter_secs / params.step_secs.max(0.1)).max(1.0);
+    let x = center_norm(img_embs, t, d);
+    let (k, centroids, _sil) = choose_k(&x, t, d, min_frames, 8);
+
+    // Self-calibrated Viterbi decoding over cluster centroids.
+    let mut path = if k <= 1 {
+        vec![0usize; t]
+    } else {
+        let mut s = vec![0.0_f32; t * k];
+        let mut margins = Vec::with_capacity(t);
+        for i in 0..t {
+            let row = &x[i * d..(i + 1) * d];
+            let mut top1 = f32::NEG_INFINITY;
+            let mut top2 = f32::NEG_INFINITY;
+            for j in 0..k {
+                let sim = dot_f32(row, &centroids[j * d..(j + 1) * d]);
+                s[i * k + j] = sim;
+                if sim > top1 {
+                    top2 = top1;
+                    top1 = sim;
+                } else if sim > top2 {
+                    top2 = sim;
+                }
+            }
+            margins.push((top1 - top2).max(0.0));
+        }
+        let scale = 2.0 / median_f32(&mut margins).max(1e-3);
+        for v in &mut s {
+            *v *= scale;
+        }
+        let logp = robust_logp(&s, t, k, params.eps);
+        let (mut p, _) = viterbi(&logp, t, k, penalty_for(k, params.eps, min_frames));
+        refine_boundaries_one_step(&mut p, &logp, k);
+        p
+    };
+
+    // Group frame indices by decoded cluster ID and name each cluster.
+    let mut cluster_frames: Vec<Vec<usize>> = vec![Vec::new(); k.max(1)];
+    for (i, &c_id) in path.iter().enumerate() {
+        if let Some(bucket) = cluster_frames.get_mut(c_id) {
+            bucket.push(i);
+        }
+    }
+    let mut cluster_names: Vec<Option<usize>> = vec![None; k.max(1)];
+    let mut cluster_centroids: Vec<Vec<f32>> = vec![vec![0.0_f32; d]; k.max(1)];
+    for c_id in 0..k.max(1) {
+        if !cluster_frames[c_id].is_empty() {
+            let (named, mu) = name_cluster(
+                img_embs,
+                &cluster_frames[c_id],
+                d,
+                text_protos,
+                class_names,
+                all_games,
+                cands,
+                visual_protos,
+            );
+            cluster_names[c_id] = named;
+            cluster_centroids[c_id] = mu;
+        }
+    }
+
+    // Build contiguous runs and merge adjacent segments with the same named game
+    // (or unnamed segments only within the same `cluster_id`).
+    let mut segs: Vec<CfSegment> = Vec::new();
+    let mut start = 0usize;
+    let mut cur_cl = path[0];
+    let mut cur_name = cluster_names[cur_cl];
+    let push_seg = |segs: &mut Vec<CfSegment>, start_f: usize, end_f: usize, cl_id: usize, cls_opt: Option<usize>| {
+        if end_f <= start_f {
+            return;
+        }
+        if let Some(last) = segs.last_mut() {
+            let same_named = cls_opt.is_some() && last.class_idx == cls_opt;
+            let same_unnamed = cls_opt.is_none() && last.class_idx.is_none() && last.cluster_id == cl_id;
+            if same_named || same_unnamed {
+                last.end_frame = end_f;
+                return;
+            }
+        }
+        segs.push(CfSegment {
+            start_frame: start_f,
+            end_frame: end_f,
+            cluster_id: cl_id,
+            class_idx: cls_opt,
+            centroid: cluster_centroids[cl_id].clone(),
+        });
+    };
+
+    for (i, &cl_id) in path.iter().enumerate().skip(1) {
+        let nm = cluster_names[cl_id];
+        let same = (nm.is_some() && nm == cur_name) || (nm.is_none() && cur_name.is_none() && cl_id == cur_cl);
+        if !same {
+            push_seg(&mut segs, start, i, cur_cl, cur_name);
+            start = i;
+            cur_cl = cl_id;
+            cur_name = nm;
+        }
+    }
+    push_seg(&mut segs, start, t, cur_cl, cur_name);
+
+    // Silence unused-mut warning when `k == 1` (`path` is mutated only via `refine_boundaries_one_step` above).
+    let _ = &mut path;
+
+    let summary: Vec<String> = segs
+        .iter()
+        .map(|s| {
+            let label = s
+                .class_idx
+                .and_then(|idx| class_names.get(idx))
+                .map_or("Break / Lobby", String::as_str);
+            format!("{label}[{}..{}]", s.start_frame, s.end_frame)
+        })
+        .collect();
+    vod_seg_log(&format!("segment_vod_cf_final: segments={} [{}]", segs.len(), summary.join(", ")));
+    segs
+}
+
+/// A contiguous VOD chapter segment returned by Time-Aware Change-Point DP [`segment_vod_v2`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct V2Segment {
+    pub start_frame: usize,
+    pub end_frame: usize,
+    pub class_idx: usize,
+    /// Display title: actual game name (with trailing `" ?"` if `!confident`),
+    /// `"Just Chatting"` for webcam/chat, or `"Break / Lobby"` for pure black/loading/launcher/lobby screens.
+    pub title: String,
+    pub confident: bool,
+    pub is_nongame: bool,
+    /// Raw L2-normalized mean CLIP image embedding over `start_frame..end_frame`.
+    pub centroid: Vec<f32>,
+}
+
+/// Compute the translation-invariant SSE gain matrix `g` (`(t + 1) × (t + 1)`) from `f64` prefix sums:
+/// `g[i * (t + 1) + j] = ||S[j] - S[i]||^2 / (j - i)` for `0 <= i < j <= t`.
+///
+/// Translation-invariant (any constant webcam/overlay bias cancels identically across partitions),
+/// so no `center_norm` subtraction is required.
+pub fn gain_matrix(x: &[f32], t: usize, d: usize) -> Vec<f32> {
+    if t == 0 || d == 0 || x.len() < t.saturating_mul(d) {
+        return Vec::new();
+    }
+    let stride = t + 1;
+    let mut prefix = vec![0.0_f64; stride * d];
+    for i in 0..t {
+        let src = &x[i * d..(i + 1) * d];
+        let (prev_slice, cur_slice) = prefix.split_at_mut((i + 1) * d);
+        let prev = &prev_slice[i * d..(i + 1) * d];
+        let cur = &mut cur_slice[0..d];
+        for q in 0..d {
+            let v = if src[q].is_finite() { f64::from(src[q]) } else { 0.0 };
+            cur[q] = prev[q] + v;
+        }
+    }
+
+    let mut g = vec![0.0_f32; stride * stride];
+    for i in 0..t {
+        let si = &prefix[i * d..(i + 1) * d];
+        for j in (i + 1)..=t {
+            let sj = &prefix[j * d..(j + 1) * d];
+            let mut sq = 0.0_f64;
+            for q in 0..d {
+                let diff = sj[q] - si[q];
+                sq += diff * diff;
+            }
+            g[i * stride + j] = (sq / ((j - i) as f64)) as f32;
+        }
+    }
+    g
+}
+
+/// Optimal Change-Point Partitioning DP maximizing `sum(g[i, j] - beta)` over segments of length `>= m`.
+pub fn dp(g: &[f32], t: usize, m: usize, beta: f32) -> Vec<(usize, usize)> {
+    if t == 0 {
+        return Vec::new();
+    }
+    let m = m.max(1);
+    let stride = t + 1;
+    if t < m || g.len() < stride.saturating_mul(stride) {
+        return vec![(0, t)];
+    }
+
+    let mut best = vec![f64::NEG_INFINITY; stride];
+    let mut prev = vec![0usize; stride];
+    best[0] = 0.0;
+    let beta_f64 = f64::from(beta);
+
+    for j in m..=t {
+        let mut best_v = f64::NEG_INFINITY;
+        let mut best_i = 0usize;
+        for i in 0..=(j - m) {
+            let bi = best[i];
+            if bi.is_finite() {
+                let cand = bi + f64::from(g[i * stride + j]) - beta_f64;
+                if cand > best_v {
+                    best_v = cand;
+                    best_i = i;
+                }
+            }
+        }
+        best[j] = best_v;
+        prev[j] = best_i;
+    }
+
+    if !best[t].is_finite() {
+        return vec![(0, t)];
+    }
+    let mut segs = Vec::new();
+    let mut cur = t;
+    while cur > 0 {
+        let p = prev[cur];
+        segs.push((p, cur));
+        if p >= cur {
+            break;
+        }
+        cur = p;
+    }
+    segs.reverse();
+    segs
+}
+
+/// Evaluate `28` logarithmically spaced `beta` values from `lo = top / 1000.0` to `top = hi * 2.0`
+/// (where `hi` is the best single-split gain) and select the longest plateau of constant segment
+/// count (skipping the initial fine-fragmentation plateau at `idx == 0` unless all 28 agree).
+pub fn choose_plateau(g: &[f32], t: usize, m: usize) -> Vec<(usize, usize)> {
+    if t == 0 {
+        return Vec::new();
+    }
+    let m = m.max(1);
+    let stride = t + 1;
+    if t < 2 * m || g.len() < stride.saturating_mul(stride) {
+        return vec![(0, t)];
+    }
+
+    let base = f64::from(g[t]);
+    let mut hi = f64::NEG_INFINITY;
+    for s in m..=(t - m) {
+        let split_gain = f64::from(g[s]) + f64::from(g[s * stride + t]) - base;
+        if split_gain > hi {
+            hi = split_gain;
+        }
+    }
+    if !hi.is_finite() || hi <= 1e-6 {
+        return vec![(0, t)];
+    }
+
+    let top = hi * 2.0;
+    let lo = top / 1000.0;
+    let ratio = top / lo;
+    const N_GRID: usize = 28;
+    let mut results: Vec<(usize, Vec<(usize, usize)>)> = Vec::with_capacity(N_GRID);
+    for idx in 0..N_GRID {
+        let frac = (idx as f64) / ((N_GRID - 1) as f64);
+        let beta = (lo * ratio.powf(frac)) as f32;
+        let segs = dp(g, t, m, beta);
+        results.push((segs.len(), segs));
+    }
+
+    // Group contiguous runs of identical segment counts (`k`).
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new(); // (start_idx, len, k)
+    let mut r_start = 0usize;
+    let mut r_k = results[0].0;
+    for (idx, &(k, _)) in results.iter().enumerate().skip(1) {
+        if k != r_k {
+            runs.push((r_start, idx - r_start, r_k));
+            r_start = idx;
+            r_k = k;
+        }
+    }
+    runs.push((r_start, N_GRID - r_start, r_k));
+
+    // Exclude `k == 1` (single-segment collapse) and any initial saturated fine-fragmentation
+    // plateau (`k >= t / m - 1`) so a multi-scene VOD is never collapsed into 1 segment.
+    let max_fine_k = (t / m).saturating_sub(1).max(2);
+    let mut eligible_runs: Vec<(usize, usize, usize)> = runs
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(idx, (_, _, k))| k > 1 && !(idx == 0 && k >= max_fine_k))
+        .map(|(_, r)| r)
+        .collect();
+    if eligible_runs.is_empty() {
+        eligible_runs = runs.iter().copied().filter(|&(_, _, k)| k > 1).collect();
+    }
+    let ks: Vec<usize> = results.iter().map(|(k, _)| *k).collect();
+    let Some(chosen_run) = eligible_runs
+        .iter()
+        .copied()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+    else {
+        vod_seg_log(&format!("choose_plateau: hi={hi:.2} chosen_k=1 ks={ks:?}"));
+        return vec![(0, t)];
+    };
+    vod_seg_log(&format!(
+        "choose_plateau: hi={hi:.2} chosen_k={} run_len={} ks={ks:?}",
+        chosen_run.2, chosen_run.1
+    ));
+    let mid_idx = chosen_run.0 + chosen_run.1 / 2;
+    results
+        .get(mid_idx)
+        .map(|(_, segs)| segs.clone())
+        .unwrap_or_else(|| vec![(0, t)])
+}
+
+/// Segment a sequence of `t` CLIP embeddings (`t × d`) into contiguous scenes of length `>= min_len`
+/// via exact Change-Point Optimal Partitioning DP + log-spaced `beta` plateau selection.
+pub fn segment_by_change_points(x: &[f32], t: usize, d: usize, min_len: usize) -> Vec<(usize, usize)> {
+    if t == 0 || d == 0 || x.len() < t.saturating_mul(d) {
+        return Vec::new();
+    }
+    let m = min_len.max(1);
+    let g = gain_matrix(x, t, d);
+    let segs = choose_plateau(&g, t, m);
+    vod_seg_log(&format!("change_points: {} segments {segs:?}", segs.len()));
+    segs
+}
+
+fn mean_l2_embedding_range(img_embs: &[f32], start: usize, end: usize, d: usize) -> Vec<f32> {
+    let mut acc = vec![0.0_f64; d];
+    for i in start..end {
+        let row = &img_embs[i * d..(i + 1) * d];
+        for q in 0..d {
+            if row[q].is_finite() {
+                acc[q] += f64::from(row[q]);
+            }
+        }
+    }
+    let mut m: Vec<f32> = acc.iter().map(|&v| v as f32).collect();
+    l2_norm_in_place(&mut m);
+    m
+}
+
+/// Name a single contiguous segment `[s, e)` from its L2-normalized mean CLIP embedding against
+/// `cands` (text prototypes maxed with saved `VisualPrototypeStore` prototypes).
+///
+/// Returns `(best_class_idx, confident, centroid)` where `confident = post >= 0.50`
+/// (`post = 1.0 / sum_c exp((score(c) - max_score) * 100.0)`).
+#[allow(clippy::too_many_arguments)]
+pub fn name_segment(
+    img_embs: &[f32],
+    start: usize,
+    end: usize,
+    d: usize,
+    text_protos: &[f32],
+    class_names: &[String],
+    cands: &[usize],
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+) -> (usize, bool, Vec<f32>) {
+    let m = mean_l2_embedding_range(img_embs, start, end, d);
+    if cands.is_empty() {
+        return (0, false, m);
+    }
+
+    let mut scored: Vec<(usize, f32)> = Vec::with_capacity(cands.len());
+    let mut max_score = f32::NEG_INFINITY;
+    let mut best_cls = cands[0];
+    for &c_idx in cands {
+        let sc = score_emb_for_class(&m, c_idx, text_protos, class_names, d, visual_protos);
+        if sc > max_score {
+            max_score = sc;
+            best_cls = c_idx;
+        }
+        scored.push((c_idx, sc));
+    }
+
+    let denom: f64 = scored
+        .iter()
+        .map(|&(_, sc)| ((f64::from(sc) - f64::from(max_score)) * 100.0).clamp(-60.0, 0.0).exp())
+        .sum();
+    let post = if denom > 0.0 && denom.is_finite() { (1.0 / denom) as f32 } else { 0.0 };
+    let confident = post >= 0.50;
+
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let top3: Vec<(String, f32)> = scored
+        .iter()
+        .take(3)
+        .map(|&(ci, sc)| {
+            let name = class_names.get(ci).map_or("?", String::as_str).to_string();
+            (name, (sc * 1000.0).round() / 1000.0)
+        })
+        .collect();
+    vod_seg_log(&format!("segment[{start}..{end}] top3={top3:?} post={post:.2}"));
+
+    (best_cls, confident, m)
+}
+
+fn format_v2_segment_title(
+    class_idx: usize,
+    confident: bool,
+    class_names: &[String],
+    jc: Option<usize>,
+    sinks: &[usize],
+) -> (String, bool) {
+    if Some(class_idx) == jc {
+        return ("Just Chatting".to_string(), true);
+    }
+    if sinks.contains(&class_idx) {
+        return ("Break / Lobby".to_string(), true);
+    }
+    let name = class_names.get(class_idx).map_or("Unknown", String::as_str);
+    let title = if confident { name.to_string() } else { format!("{name} ?") };
+    (title, false)
+}
+
+fn refine_v2_boundaries_one_step(segs: &mut [V2Segment], img_embs: &[f32], d: usize) {
+    for idx in 0..segs.len().saturating_sub(1) {
+        let b = segs[idx].end_frame;
+        let can_left = b > segs[idx].start_frame + 1;
+        let can_right = segs[idx + 1].end_frame > b + 1;
+        let c_left = &segs[idx].centroid;
+        let c_right = &segs[idx + 1].centroid;
+
+        let gain_left = if can_left {
+            let f = &img_embs[(b - 1) * d..b * d];
+            dot_f32(f, c_right) - dot_f32(f, c_left)
+        } else {
+            0.0
+        };
+        let gain_right = if can_right {
+            let f = &img_embs[b * d..(b + 1) * d];
+            dot_f32(f, c_left) - dot_f32(f, c_right)
+        } else {
+            0.0
+        };
+
+        if gain_left > 0.0 && gain_left >= gain_right {
+            segs[idx].end_frame = b - 1;
+            segs[idx + 1].start_frame = b - 1;
+        } else if gain_right > 0.0 {
+            segs[idx].end_frame = b + 1;
+            segs[idx + 1].start_frame = b + 1;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn name_and_merge_spans(
+    img_embs: &[f32],
+    raw_spans: &[(usize, usize)],
+    text_protos: &[f32],
+    class_names: &[String],
+    cands: &[usize],
+    jc: Option<usize>,
+    sinks: &[usize],
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+    d: usize,
+) -> Vec<V2Segment> {
+    let mut merged: Vec<V2Segment> = Vec::with_capacity(raw_spans.len());
+    for &(s, e) in raw_spans {
+        if e <= s {
+            continue;
+        }
+        let (cls_idx, ok, centroid) = name_segment(img_embs, s, e, d, text_protos, class_names, cands, visual_protos);
+        if let Some(last) = merged.last_mut()
+            && last.class_idx == cls_idx
+        {
+            last.end_frame = e;
+            last.confident &= ok;
+            last.centroid = mean_l2_embedding_range(img_embs, last.start_frame, last.end_frame, d);
+            let (title, is_nongame) = format_v2_segment_title(last.class_idx, last.confident, class_names, jc, sinks);
+            last.title = title;
+            last.is_nongame = is_nongame;
+            continue;
+        }
+        let (title, is_nongame) = format_v2_segment_title(cls_idx, ok, class_names, jc, sinks);
+        merged.push(V2Segment {
+            start_frame: s,
+            end_frame: e,
+            class_idx: cls_idx,
+            title,
+            confident: ok,
+            is_nongame,
+            centroid,
+        });
+    }
+    refine_v2_boundaries_one_step(&mut merged, img_embs, d);
+    merged
+}
+
+/// **Time-Aware Change-Point DP + Segment Naming Pipeline (`segment_vod_v2`):**
+/// 1. `segment_by_change_points` finds exact temporal scene boundaries via SSE gain DP + log-`beta` plateau.
+/// 2. `name_segment` scores each segment's mean CLIP embedding against `games + jc + sinks`
+///    (maxed with saved `VisualPrototypeStore` embeddings) and computes softmax posterior `post`.
+/// 3. Merges adjacent segments resolving to the same class (`confident &= ok`), refines boundaries `±1` step,
+///    and emits real game names (with `" ?"` when `!confident`), `"Just Chatting"`, or `"Break / Lobby"` for sinks.
+#[allow(clippy::too_many_arguments)]
+pub fn segment_vod_v2(
+    img_embs: &[f32],
+    text_protos: &[f32],
+    class_names: &[String],
+    games: &[usize],
+    jc: Option<usize>,
+    sinks: &[usize],
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+    t: usize,
+    c: usize,
+    d: usize,
+    params: &SegParams,
+) -> Vec<V2Segment> {
+    if t == 0 || c == 0 || d == 0 || img_embs.len() < t.saturating_mul(d) || text_protos.len() < c.saturating_mul(d) {
+        return Vec::new();
+    }
+
+    let mut cands: Vec<usize> = games.to_vec();
+    if let Some(jc_idx) = jc
+        && !cands.contains(&jc_idx)
+    {
+        cands.push(jc_idx);
+    }
+    for &s_idx in sinks {
+        if !cands.contains(&s_idx) {
+            cands.push(s_idx);
+        }
+    }
+    if cands.is_empty() {
+        return Vec::new();
+    }
+
+    let min_len = (params.min_chapter_secs / params.step_secs.max(0.1)).round().max(1.0) as usize;
+    let raw_spans = segment_by_change_points(img_embs, t, d, min_len);
+    let merged = name_and_merge_spans(img_embs, &raw_spans, text_protos, class_names, &cands, jc, sinks, visual_protos, d);
+
+    let summary: Vec<String> = merged
+        .iter()
+        .map(|s| format!("{}[{}..{}]", s.title, s.start_frame, s.end_frame))
+        .collect();
+    vod_seg_log(&format!("segment_vod_v2_final: segments={} [{}]", merged.len(), summary.join(", ")));
+    merged
+}
+
+/// **Fixed-K Spherical K-Means + Self-Calibrated Viterbi + Direct `name_segment` Pipeline:**
+/// 1. `center_norm` strips persistent webcam/overlay bias.
+/// 2. 5-restart spherical `kmeans++` with `k = 6` (clamped to `t / min_len`) avoids under-clustering.
+/// 3. Self-calibrated `viterbi` (`scale = 2.0 / median(top1 - top2).max(1e-3)`) produces clean temporal segments.
+/// 4. `name_segment` names each Viterbi segment directly via argmax over `games + jc + sinks`
+///    (maxed with saved `VisualPrototypeStore` prototypes), merges adjacent same-class segments,
+///    and refines boundaries `±1` step.
+#[allow(clippy::too_many_arguments)]
+pub fn segment_vod_kmeans_v2(
+    img_embs: &[f32],
+    text_protos: &[f32],
+    class_names: &[String],
+    games: &[usize],
+    jc: Option<usize>,
+    sinks: &[usize],
+    visual_protos: &crate::vod_game_catalog::VisualPrototypeStore,
+    t: usize,
+    c: usize,
+    d: usize,
+    params: &SegParams,
+) -> Vec<V2Segment> {
+    if t == 0 || c == 0 || d == 0 || img_embs.len() < t.saturating_mul(d) || text_protos.len() < c.saturating_mul(d) {
+        return Vec::new();
+    }
+
+    let mut cands: Vec<usize> = games.to_vec();
+    if let Some(jc_idx) = jc
+        && !cands.contains(&jc_idx)
+    {
+        cands.push(jc_idx);
+    }
+    for &s_idx in sinks {
+        if !cands.contains(&s_idx) {
+            cands.push(s_idx);
+        }
+    }
+    if cands.is_empty() {
+        return Vec::new();
+    }
+
+    let min_frames = (params.min_chapter_secs / params.step_secs.max(0.1)).max(1.0);
+    let min_len = min_frames.round().max(1.0) as usize;
+    let k = 6usize.min((t / min_len).max(1)).min(t);
+
+    let raw_spans: Vec<(usize, usize)> = if k <= 1 {
+        vec![(0, t)]
+    } else {
+        let x = center_norm(img_embs, t, d);
+        let mut best_obj = f64::NEG_INFINITY;
+        let mut centroids = Vec::new();
+        for restart in 0..5u64 {
+            let seed = 0x517c_c1b7_2722_0a95_u64
+                ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ restart.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mut rng = Lcg::new(seed);
+            let (mu, _assign, obj) = spherical_kmeans_pp_single(&x, t, d, k, &mut rng);
+            if obj > best_obj {
+                best_obj = obj;
+                centroids = mu;
+            }
+        }
+
+        let mut s = vec![0.0_f32; t * k];
+        let mut margins = Vec::with_capacity(t);
+        for i in 0..t {
+            let row = &x[i * d..(i + 1) * d];
+            let mut top1 = f32::NEG_INFINITY;
+            let mut top2 = f32::NEG_INFINITY;
+            for j in 0..k {
+                let sim = dot_f32(row, &centroids[j * d..(j + 1) * d]);
+                s[i * k + j] = sim;
+                if sim > top1 {
+                    top2 = top1;
+                    top1 = sim;
+                } else if sim > top2 {
+                    top2 = sim;
+                }
+            }
+            margins.push((top1 - top2).max(0.0));
+        }
+        let scale = 2.0 / median_f32(&mut margins).max(1e-3);
+        for v in &mut s {
+            *v *= scale;
+        }
+        let logp = robust_logp(&s, t, k, params.eps);
+        let (mut path, _) = viterbi(&logp, t, k, penalty_for(k, params.eps, min_frames));
+        refine_boundaries_one_step(&mut path, &logp, k);
+
+        let mut spans = Vec::new();
+        let mut start = 0usize;
+        let mut cur = path[0];
+        for (i, &cl) in path.iter().enumerate().skip(1) {
+            if cl != cur {
+                spans.push((start, i));
+                start = i;
+                cur = cl;
+            }
+        }
+        spans.push((start, t));
+        spans
+    };
+
+    vod_seg_log(&format!("kmeans_viterbi: k={k} raw_segments={} {raw_spans:?}", raw_spans.len()));
+    let merged = name_and_merge_spans(img_embs, &raw_spans, text_protos, class_names, &cands, jc, sinks, visual_protos, d);
+
+    let summary: Vec<String> = merged
+        .iter()
+        .map(|s| format!("{}[{}..{}]", s.title, s.start_frame, s.end_frame))
+        .collect();
+    vod_seg_log(&format!("segment_vod_kmeans_v2_final: segments={} [{}]", merged.len(), summary.join(", ")));
+    merged
 }
 
 /// Average a slice of equal-length embeddings element-wise and L2-normalize the result.
@@ -2463,6 +4044,11 @@ pub struct VodChaptersArgs {
     pub min_react_video_sec: f64,
     pub ollama_url: String,
     pub custom_games: Vec<String>,
+    /// Optional user-confirmed allowlist of games present in this VOD.
+    /// When non-empty, `segment_vod` restricts `games` to these matched titles (while always keeping
+    /// `Just Chatting` and all sink classes). Empty means 100% automatic discovery across all games.
+    #[serde(default)]
+    pub allowed_games: Vec<String>,
     #[serde(default)]
     pub compute_device: crate::ai_models::AiExecutionMode,
 }
@@ -2478,9 +4064,49 @@ impl Default for VodChaptersArgs {
             min_react_video_sec: 45.0,
             ollama_url: String::new(),
             custom_games: Vec::new(),
+            allowed_games: Vec::new(),
             compute_device: crate::ai_models::AiExecutionMode::Auto,
         }
     }
+}
+
+/// Resolve a user-confirmed comma-separated list of game names/aliases into indices within
+/// `all_games`. Returns `all_games` unchanged when `allowed_games` is empty or yields no matches.
+fn resolve_allowed_game_indices(
+    class_names: &[String],
+    all_games: &[usize],
+    allowed_games: &[String],
+    matcher: &crate::vod_game_catalog::GameTitleMatcher,
+) -> Vec<usize> {
+    if allowed_games.is_empty() {
+        return all_games.to_vec();
+    }
+    let mut selected = Vec::new();
+    for raw in allowed_games {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 1. Direct case-insensitive match against catalog class names.
+        let direct = all_games
+            .iter()
+            .copied()
+            .find(|&idx| class_names.get(idx).is_some_and(|n| n.eq_ignore_ascii_case(trimmed)));
+        let matched_idx = direct.or_else(|| {
+            // 2. Alias resolution via `GameTitleMatcher` (e.g. "LoL" -> "League of Legends", "CS2" -> "Counter-Strike 2").
+            let canonical = matcher.match_filename(trimmed).map(|(t, _)| t)?;
+            all_games
+                .iter()
+                .copied()
+                .find(|&idx| class_names.get(idx).is_some_and(|n| n.eq_ignore_ascii_case(&canonical)))
+        });
+        if let Some(idx) = matched_idx
+            && !selected.contains(&idx)
+        {
+            selected.push(idx);
+        }
+    }
+    if selected.is_empty() { all_games.to_vec() } else { selected }
 }
 
 /// Per-sample cue collected during VOD scanning to subdivide long gaming/reacting chapters
@@ -2901,7 +4527,97 @@ fn analyze_vod_chapters(
         ollama_url,
         ..Default::default()
     };
-    analyze_vod_chapters_with_args(tracks, total_duration_sec, transcript, args, prog)
+    let (chapters, used_ollama, _clusters) = analyze_vod_chapters_with_args(tracks, total_duration_sec, transcript, args, prog)?;
+    Ok((chapters, used_ollama))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cluster_first_chapters(
+    clip: &ClipZeroShotState,
+    clip_img_embs: &[f32],
+    clip_emb_times: &[f64],
+    clip_emb_dim: usize,
+    clip_boundaries_sec: &[f64],
+    step: f64,
+    total_duration_sec: f64,
+    args: &VodChaptersArgs,
+    matcher: &crate::vod_game_catalog::GameTitleMatcher,
+    sub_cues: &[SampleSubCue],
+) -> Option<(Vec<ChapterMarker>, Vec<VodDetectedCluster>)> {
+    if clip_emb_times.is_empty() || clip_emb_dim == 0 {
+        return None;
+    }
+    let (text_protos, class_names, proto_dim) = clip.flat_text_protos();
+    if proto_dim != clip_emb_dim || class_names.is_empty() {
+        return None;
+    }
+    let visual_protos = crate::vod_game_catalog::load_visual_prototypes();
+    let (all_games, jc, sinks) = crate::vod_game_catalog::partition_catalog_classes(&class_names);
+    let games = resolve_allowed_game_indices(&class_names, &all_games, &args.allowed_games, matcher);
+    let params = SegParams::for_vod(step, total_duration_sec);
+    let segs = segment_vod_kmeans_v2(
+        clip_img_embs,
+        &text_protos,
+        &class_names,
+        &games,
+        jc,
+        &sinks,
+        &visual_protos,
+        clip_emb_times.len(),
+        class_names.len(),
+        proto_dim,
+        &params,
+    );
+    let mut vision_chapters: Vec<ChapterMarker> = Vec::with_capacity(segs.len().min(MAX_CHAPTERS));
+    let mut detected_clusters: Vec<VodDetectedCluster> = Vec::with_capacity(segs.len().min(MAX_CHAPTERS));
+    for (idx, seg) in segs.into_iter().take(MAX_CHAPTERS).enumerate() {
+        let title = seg.title;
+        let is_unnamed = seg.is_nongame || !seg.confident;
+        let raw_start = if idx == 0 {
+            0.0
+        } else {
+            let t_cur = clip_emb_times.get(seg.start_frame).copied().unwrap_or(0.0);
+            let t_prev = seg.start_frame.checked_sub(1).and_then(|p| clip_emb_times.get(p).copied()).unwrap_or(0.0);
+            clip_boundaries_sec
+                .iter()
+                .copied()
+                .find(|&b| b > t_prev + 1e-4 && b <= t_cur + 0.5)
+                .unwrap_or(t_cur)
+        };
+        let start_ms = (raw_start.max(0.0) * 1000.0).round() as u64;
+        let end_ms = (total_duration_sec.max(raw_start) * 1000.0).round() as u64;
+        let color = CHAPTER_COLORS[idx % CHAPTER_COLORS.len()];
+        vision_chapters.push(ChapterMarker {
+            start_ms,
+            end_ms,
+            title: title.clone(),
+            color: color.name().to_string(),
+        });
+        detected_clusters.push(VodDetectedCluster {
+            start_ms,
+            end_ms,
+            title,
+            cluster_id: idx,
+            is_unnamed,
+            centroid: seg.centroid,
+        });
+    }
+    for i in 0..vision_chapters.len().saturating_sub(1) {
+        let next_s = vision_chapters[i + 1].start_ms;
+        vision_chapters[i].end_ms = next_s;
+        if let Some(dc) = detected_clusters.get_mut(i) {
+            dc.end_ms = next_s;
+        }
+    }
+    if args.split_sub_chapters {
+        vision_chapters = subdivide_chapters_into_matches_and_reacts(vision_chapters, sub_cues, args.min_match_sec, args.min_react_video_sec);
+    }
+    if vision_chapters.is_empty() {
+        None
+    } else {
+        vod_debug_log(&format!("chapter_merge: segment_vod_v2 chapters={}", vision_chapters.len()));
+        Some((vision_chapters, detected_clusters))
+    }
 }
 
 fn analyze_vod_chapters_with_args(
@@ -2910,7 +4626,7 @@ fn analyze_vod_chapters_with_args(
     transcript: Vec<(f64, f64, String)>,
     args: VodChaptersArgs,
     prog: Option<&Progress>,
-) -> Result<(Vec<ChapterMarker>, bool)> {
+) -> Result<VodAnalysisOutput> {
     check_cancelled(prog)?;
     if !total_duration_sec.is_finite() || total_duration_sec <= 0.1 || tracks.iter().all(Vec::is_empty) {
         return Err(bad("ai.vodChapters", "Add a video clip to the timeline before chapterizing"));
@@ -2934,14 +4650,21 @@ fn analyze_vod_chapters_with_args(
     let mut sample_times = Vec::with_capacity(total_steps);
     let mut fallback_preds: Vec<Option<String>> = Vec::with_capacity(total_steps);
     let mut clip_img_embs: Vec<f32> = Vec::new();
+    let mut clip_emb_luma: Vec<[f32; 2]> = Vec::with_capacity(total_steps);
     let mut clip_emb_times: Vec<f64> = Vec::with_capacity(total_steps);
     let mut clip_emb_dim: usize = 0;
     let mut sub_cues: Vec<SampleSubCue> = Vec::with_capacity(total_steps);
 
-    // Use filename keywords strictly to ensure candidate titles exist in the evaluation catalog
-    // (zero numeric per-frame score bonuses!).
+    // Use filename keywords and any user-confirmed `allowed_games` strictly to ensure candidate
+    // titles exist in the evaluation catalog (zero numeric per-frame score bonuses!).
     let base_matcher = crate::vod_game_catalog::GameTitleMatcher::load_default(&args.custom_games);
     let mut catalog_candidates: Vec<String> = args.custom_games.clone();
+    for title in &args.allowed_games {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() && !catalog_candidates.iter().any(|g| g.eq_ignore_ascii_case(trimmed)) {
+            catalog_candidates.push(trimmed.to_string());
+        }
+    }
     for tr in &tracks {
         for c in tr {
             if let Some(ref path) = c.file_path {
@@ -3019,6 +4742,7 @@ fn analyze_vod_chapters_with_args(
                     }
                     if emb.len() == clip_emb_dim {
                         clip_img_embs.extend_from_slice(&emb);
+                        clip_emb_luma.push(luma_stats(rgba));
                         clip_emb_times.push(t);
                     }
                 }
@@ -3108,66 +4832,26 @@ fn analyze_vod_chapters_with_args(
         cursor = run_end;
     }
 
-    // 4-Step VOD Segmentation Pipeline (Saerens EM + Viterbi + Online Prototype Adaptation).
+    // Cluster-First VOD Segmentation Pipeline (`segment_vod_cf`) + Persistent Streamer Visual Prototypes.
+    let _ = &clip_emb_luma;
     if let Some(ref clip) = clip_state
-        && !clip_emb_times.is_empty()
-        && clip_emb_dim > 0
+        && let Some((vision_chapters, detected_clusters)) = build_cluster_first_chapters(
+            clip,
+            &clip_img_embs,
+            &clip_emb_times,
+            clip_emb_dim,
+            &clip_boundaries_sec,
+            step,
+            total_duration_sec,
+            &args,
+            &matcher,
+            &sub_cues,
+        )
     {
-        let (text_protos, class_names, proto_dim) = clip.flat_text_protos();
-        if proto_dim == clip_emb_dim && !class_names.is_empty() {
-            let t_emb = clip_emb_times.len();
-            let c_cnt = class_names.len();
-            let segs = segment_vod(
-                &clip_img_embs,
-                &text_protos,
-                &class_names,
-                t_emb,
-                c_cnt,
-                proto_dim,
-                step,
-                total_duration_sec,
-                &SegmentVodConfig::default(),
-            );
-            let mut vision_chapters: Vec<ChapterMarker> = segs
-                .into_iter()
-                .take(MAX_CHAPTERS)
-                .enumerate()
-                .filter_map(|(idx, seg)| {
-                    let title = class_names.get(seg.class_idx)?.clone();
-                    let raw_start = if idx == 0 {
-                        0.0
-                    } else {
-                        let t_cur = clip_emb_times.get(seg.start_frame).copied().unwrap_or(0.0);
-                        let t_prev = seg.start_frame.checked_sub(1).and_then(|p| clip_emb_times.get(p).copied()).unwrap_or(0.0);
-                        clip_boundaries_sec
-                            .iter()
-                            .copied()
-                            .find(|&b| b > t_prev + 1e-4 && b <= t_cur + 0.5)
-                            .unwrap_or(t_cur)
-                    };
-                    let color = CHAPTER_COLORS[idx % CHAPTER_COLORS.len()];
-                    Some(ChapterMarker {
-                        start_ms: (raw_start.max(0.0) * 1000.0).round() as u64,
-                        end_ms: (total_duration_sec.max(raw_start) * 1000.0).round() as u64,
-                        title,
-                        color: color.name().to_string(),
-                    })
-                })
-                .collect();
-            for i in 0..vision_chapters.len().saturating_sub(1) {
-                vision_chapters[i].end_ms = vision_chapters[i + 1].start_ms;
-            }
-            if args.split_sub_chapters {
-                vision_chapters = subdivide_chapters_into_matches_and_reacts(vision_chapters, &sub_cues, args.min_match_sec, args.min_react_video_sec);
-            }
-            if !vision_chapters.is_empty() {
-                vod_debug_log(&format!("chapter_merge: segment_vod chapters={}", vision_chapters.len()));
-                if let Some(p) = prog {
-                    p.done.store(100, Ordering::Relaxed);
-                }
-                return Ok((vision_chapters, false));
-            }
+        if let Some(p) = prog {
+            p.done.store(100, Ordering::Relaxed);
         }
+        return Ok((vision_chapters, false, detected_clusters));
     }
 
     vod_debug_log(&format!(
@@ -3193,7 +4877,7 @@ fn analyze_vod_chapters_with_args(
             if let Some(p) = prog {
                 p.done.store(100, Ordering::Relaxed);
             }
-            return Ok((vision_chapters, ollama_vision_hits > 0));
+            return Ok((vision_chapters, ollama_vision_hits > 0, Vec::new()));
         }
     }
 
@@ -3210,7 +4894,7 @@ fn analyze_vod_chapters_with_args(
         if let Some(p) = prog {
             p.done.store(100, Ordering::Relaxed);
         }
-        return Ok((llm_chapters, true));
+        return Ok((llm_chapters, true, Vec::new()));
     }
 
     let mut drafts: Vec<(f64, f64, VisualLayoutKind, String, String)> = raw_chapters
@@ -3239,7 +4923,7 @@ fn analyze_vod_chapters_with_args(
     if let Some(p) = prog {
         p.done.store(100, Ordering::Relaxed);
     }
-    Ok((chapters, used_ollama))
+    Ok((chapters, used_ollama, Vec::new()))
 }
 
 fn apply_vod_chapters(s: &mut Session, seq_id: ItemId, split_clips: bool, chapters: Vec<ChapterMarker>, used_ollama: bool) -> Result<VodChapterReport> {
@@ -3344,6 +5028,7 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         min_react_video_sec: p.get("minReactVideoSeconds").and_then(Value::as_f64).unwrap_or(45.0),
         ollama_url: str_p(p, "ollamaUrl").unwrap_or("").to_string(),
         custom_games: crate::vod_game_catalog::parse_custom_game_hints(str_p(p, "customGames").unwrap_or("")),
+        allowed_games: crate::vod_game_catalog::parse_custom_game_hints(str_p(p, "allowedGames").unwrap_or("")),
         compute_device,
     };
     let wait = bool_p(p, "wait").unwrap_or(false);
@@ -3408,8 +5093,9 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     if wait {
-        let (chapters, used_ollama) = analyze_vod_chapters_with_args(track_clips, total_dur, transcript, args, None)?;
+        let (chapters, used_ollama, detected_clusters) = analyze_vod_chapters_with_args(track_clips, total_dur, transcript, args, None)?;
         let rep = apply_vod_chapters(s, seq_id, split_clips, chapters, used_ollama)?;
+        s.last_vod_chapters = detected_clusters;
         return Ok(serde_json::to_value(rep).unwrap_or(Value::Null));
     }
 
@@ -3418,7 +5104,7 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     prog.total.store(100, Ordering::Relaxed);
     *lock(&prog.status) = "Scanning stream VOD chapters…".into();
     let result: Arc<Mutex<Option<std::result::Result<Report, String>>>> = Arc::default();
-    let slot: Arc<Mutex<Option<(Vec<ChapterMarker>, bool)>>> = Arc::new(Mutex::new(None));
+    let slot: Arc<Mutex<Option<VodAnalysisOutput>>> = Arc::new(Mutex::new(None));
 
     // The job is registered only once its worker thread exists: a failed spawn must not leave a
     // never-finishing job (and a stuck spinner) behind.
@@ -3434,9 +5120,9 @@ fn vod_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let run = crate::export_tools::guard_job(prog_bg.clone(), result_bg.clone(), move || {
         let t0 = web_time::Instant::now();
         let rep = match analyze_vod_chapters_with_args(track_clips, total_dur, transcript, args, Some(&prog_bg)) {
-            Ok((chapters, used_ollama)) => {
+            Ok((chapters, used_ollama, detected_clusters)) => {
                 let n = chapters.len() as u64;
-                *lock(&slot) = Some((chapters, used_ollama));
+                *lock(&slot) = Some((chapters, used_ollama, detected_clusters));
                 Ok(Report { frames: n, seconds: t0.elapsed().as_secs_f64(), ..Default::default() })
             }
             Err(e) => {
@@ -3478,13 +5164,18 @@ pub fn poll(s: &mut Session) {
             continue;
         }
         let pj = s.vod_chapters_jobs.remove(i);
-        let Some((chapters, used_ollama)) = lock(&pj.result).take().filter(|_| !cancelled) else { continue };
+        let Some((chapters, used_ollama, detected_clusters)) = lock(&pj.result).take().filter(|_| !cancelled) else { continue };
         if pj.epoch != s.document_epoch {
             s.error_toast("ai.vodChapters", "Stream VOD Chapterizer: the project was replaced; nothing was changed");
             continue;
         }
-        if let Err(e) = apply_vod_chapters(s, pj.seq, pj.split_clips, chapters, used_ollama) {
-            s.error_toast("ai.vodChapters", e.to_string());
+        match apply_vod_chapters(s, pj.seq, pj.split_clips, chapters, used_ollama) {
+            Ok(_) => {
+                s.last_vod_chapters = detected_clusters;
+            }
+            Err(e) => {
+                s.error_toast("ai.vodChapters", e.to_string());
+            }
         }
     }
 }
@@ -3894,6 +5585,86 @@ fn batch_export_chapters_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn save_vod_cluster_prototype_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "ai.saveVodClusterPrototype";
+    let game = str_p(p, "game").map(str::trim).unwrap_or("");
+    if game.is_empty() {
+        return Err(bad(cmd, "Specify a non-empty 'game' title to save a visual prototype"));
+    }
+    let relabel = bool_p(p, "relabel").unwrap_or(true);
+    let chapter_idx = p.get("chapterIndex").and_then(Value::as_u64).map(|v| v as usize);
+    let start_ms_param = p.get("startMs").and_then(Value::as_u64);
+
+    // Resolve the target chapter cluster index (if referencing `s.last_vod_chapters`).
+    let resolved_idx = chapter_idx
+        .filter(|&i| i < s.last_vod_chapters.len())
+        .or_else(|| {
+            let target_ms = start_ms_param?;
+            s.last_vod_chapters
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| c.start_ms.abs_diff(target_ms))
+                .map(|(i, _)| i)
+        });
+
+    let embedding: Vec<f32> = if let Some(arr) = p.get("embedding").and_then(Value::as_array) {
+        let mut v = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(f) = item.as_f64() else {
+                return Err(bad(cmd, "Embedding array must contain finite numbers"));
+            };
+            v.push(f as f32);
+        }
+        v
+    } else if let Some(idx) = resolved_idx {
+        s.last_vod_chapters[idx].centroid.clone()
+    } else {
+        return Err(bad(cmd, "No detected chapter centroid found — run Stream VOD Chapterizer first or supply 'embedding'"));
+    };
+
+    let saved_count = crate::vod_game_catalog::record_visual_prototype(game, &embedding)
+        .map_err(|e| bad(cmd, e))?;
+
+    // Optionally relabel the matching chapter marker on the active sequence (undoable).
+    let mut relabeled = false;
+    if relabel
+        && let Some(idx) = resolved_idx
+        && let Some(ch) = s.last_vod_chapters.get_mut(idx)
+    {
+        let target_start_ms = ch.start_ms;
+        ch.title = game.to_string();
+        ch.is_unnamed = false;
+        if s.state.active_sequence.is_some() {
+            let game_owned = game.to_string();
+            let _ = s.edit_sequence("Relabel VOD Chapter", move |seq, _, _| {
+                if let Some(m) = seq
+                    .markers
+                    .iter_mut()
+                    .filter(|m| m.kind == MarkerKind::Chapter)
+                    .min_by_key(|m| {
+                        let ms = (m.start.seconds().max(0.0) * 1000.0).round() as u64;
+                        ms.abs_diff(target_start_ms)
+                    })
+                {
+                    m.name = game_owned.clone();
+                }
+                Ok(())
+            });
+            relabeled = true;
+        }
+    }
+
+    s.toast(format!(
+        "Saved visual prototype for {game} ({saved_count}/{})",
+        crate::vod_game_catalog::MAX_VISUAL_PROTOTYPES_PER_GAME
+    ));
+    Ok(json!({
+        "game": game,
+        "prototypeCount": saved_count,
+        "relabeled": relabeled,
+    }))
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -3901,9 +5672,20 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Stream VOD Chapterizer",
             menu: &[],
             shortcut: None,
-            params: r#"{"splitClips":bool?,"splitSubChapters":bool?,"computeDevice":"auto"|"gpu"|"cpu"?,"sampleIntervalSeconds":f64?,"minChapterSeconds":f64?,"minMatchSeconds":f64?,"minReactVideoSeconds":f64?,"ollamaUrl":str?,"customGames":str?,"wait":bool?}"#,
+            params: r#"{"splitClips":bool?,"splitSubChapters":bool?,"computeDevice":"auto"|"gpu"|"cpu"?,"sampleIntervalSeconds":f64?,"minChapterSeconds":f64?,"minMatchSeconds":f64?,"minReactVideoSeconds":f64?,"ollamaUrl":str?,"customGames":str?,"allowedGames":str?,"wait":bool?}"#,
             enabled: has_seq,
             run: vod_chapters_cmd,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.saveVodClusterPrototype",
+            label: "Save VOD Chapter Visual Prototype",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"chapterIndex":usize?,"startMs":u64?,"game":str,"embedding":[f32]?,"relabel":bool?}"#,
+            enabled: always,
+            run: save_vod_cluster_prototype_cmd,
             journal: false,
             named: NamedKeys::NONE,
         },
@@ -4326,7 +6108,7 @@ mod tests {
 
         // 2. Saerens EM discovers the active strong class cleanly from scaled cosine logits.
         let logits_strong = [31.0_f32, 19.0, 18.0, 31.5, 19.0, 18.0, 30.8, 19.2, 18.1];
-        let (active_ids, priors) = discover_active(&logits_strong, 3, 3, 50, 0.20);
+        let (active_ids, priors) = discover_active(&logits_strong, 3, 3, &[0, 1, 2], &[], 50, 0.20);
         assert_eq!(active_ids, vec![0]);
         assert!(priors[0] > 0.90);
 
@@ -4500,7 +6282,8 @@ mod tests {
         assert!(mc.prompts.iter().any(|p| p == "a screenshot of Minecraft"));
         assert!(mc.prompts.iter().any(|p| p == "blocky voxel game screenshot"));
         let jc = matcher.visual_games.iter().find(|g| g.title == "Just Chatting").expect("Just Chatting entry");
-        assert!(jc.prompts.iter().any(|p| p == "streamer webcam full screen"));
+        assert!(jc.prompts.iter().any(|p| p == "a streamer's webcam filling the whole screen"));
+        assert!(jc.prompts.iter().all(|p| !p.to_ascii_lowercase().contains("streamer playing")));
         let rp_candidates = matcher.filename_candidate_titles("19.08.2024_2 Първо ЛИГИ, после РП.mp4");
         assert!(rp_candidates.iter().any(|t| t == "League of Legends"));
         assert!(rp_candidates.iter().any(|t| t == "Minecraft"));
@@ -4829,27 +6612,680 @@ mod tests {
             l2_norm_in_place(row);
         }
 
+        let luma: Vec<[f32; 2]> = (0..t)
+            .map(|i| {
+                let jitter = ((i % 7) as f32) * 0.004;
+                [0.45 + jitter, 0.20 + jitter * 0.5]
+            })
+            .collect();
+        let (games, jc, sinks) = crate::vod_game_catalog::partition_catalog_classes(&class_names);
         let segs = segment_vod(
             &img_embs,
+            &luma,
             &text_protos,
             &class_names,
+            &games,
+            jc,
+            &sinks,
             t,
             c,
             d,
-            step_sec,
-            total_vod_secs,
-            &SegmentVodConfig::default(),
+            &SegParams::for_vod(step_sec, total_vod_secs),
         );
         let seg_classes: Vec<usize> = segs.iter().map(|s| s.class_idx).collect();
         assert_eq!(
             seg_classes,
             vec![0, 1, 2, 3],
-            "Saerens EM + Viterbi + Prototype Adaptation must recover exact 4 scenes despite outliers, got: {segs:?}"
+            "Two-layer Game EM + Fullscreen Mask + Prototype Adaptation must recover exact 4 scenes despite outliers, got: {segs:?}"
         );
         assert_eq!(segs[0].start_frame, 0);
         assert_eq!(segs[3].end_frame, t);
         assert!((segs[0].end_frame as isize - 100).abs() <= 2);
         assert!((segs[1].end_frame as isize - 200).abs() <= 2);
         assert!((segs[2].end_frame as isize - 300).abs() <= 2);
+    }
+
+    #[test]
+    fn four_scenes_with_constant_corner_webcam_bias() {
+        // Synthetic 4-scene VOD (`Minecraft`, `Just Chatting`, `League of Legends`,
+        // `The Binding of Isaac`, plus `Loading / Black` and distractors) with a PERMANENT
+        // `+0.05` cosine bias added to `Just Chatting` across ALL frames (simulating a constant
+        // corner webcam overlay). Because `Just Chatting` is excluded from game EM and detected
+        // solely via the relative `fullscreen_mask` layer (`x_t = (L_jc - max_g L_g) / scale`),
+        // all 4 scenes must be recovered cleanly!
+        let d = 32usize;
+        let c = 26usize;
+        let t = 400usize;
+        let step_sec = 20.0_f64;
+        let total_vod_secs = (t as f64) * step_sec;
+
+        let class_names: Vec<String> = (0..c)
+            .map(|j| match j {
+                0 => "Minecraft".into(),
+                1 => "Just Chatting".into(),
+                2 => "League of Legends".into(),
+                3 => "The Binding of Isaac".into(),
+                4 => "Loading / Black".into(),
+                5 => "Palworld".into(),
+                _ => format!("DistractorGame{j}"),
+            })
+            .collect();
+
+        let (games, jc, sinks) = crate::vod_game_catalog::partition_catalog_classes(&class_names);
+        assert_eq!(jc, Some(1));
+        assert!(!games.contains(&1), "Just Chatting must be excluded from game EM");
+        assert!(!games.contains(&4), "Loading / Black must be excluded from game EM");
+
+        let mut text_protos = vec![0.0_f32; c * d];
+        for j in 0..c {
+            text_protos[j * d + (j % d)] = 1.0;
+            l2_norm_in_place(&mut text_protos[j * d..(j + 1) * d]);
+        }
+
+        // Build 400 image embeddings (`MC` 0..100, `JC` 100..200, `LoL` 200..300, `Isaac` 300..400).
+        // Add a permanent `+0.05` cosine projection onto `Just Chatting` (basis 1) on EVERY frame
+        // (and even stronger on gameplay frames so raw `JC` cosine is always elevated!).
+        let mut img_embs = vec![0.0_f32; t * d];
+        let mut luma = vec![[0.0_f32; 2]; t];
+        for i in 0..t {
+            let scene_cls = i / 100; // 0 = MC, 1 = JC, 2 = LoL, 3 = Isaac
+            let row = &mut img_embs[i * d..(i + 1) * d];
+            let jitter = ((i % 7) as f32) * 0.004;
+            luma[i] = [0.45 + jitter, 0.20 + jitter * 0.5];
+            let is_outlier = i % 43 == 11;
+            if is_outlier {
+                // Brief distractor/loading spike.
+                row[5] = 0.85;
+            } else if scene_cls == 1 {
+                // True full-screen Just Chatting: strong JC signal, low game signals.
+                row[1] = 0.90;
+                row[0] = 0.10;
+            } else {
+                // Gameplay scene with permanent corner webcam (+0.05+ cosine bias toward JC = dim 1).
+                row[scene_cls] = 0.30;
+                row[1] = 0.35; // raw JC cosine is actually HIGHER than the true game by +0.05!
+                row[d - 1] = 0.88; // shared 360p/background energy
+            }
+            // Mild per-frame micro-variation so Gaussian variances are non-degenerate.
+            row[28 + (i % 3)] += 0.02;
+            l2_norm_in_place(row);
+        }
+
+        let segs = segment_vod(
+            &img_embs,
+            &luma,
+            &text_protos,
+            &class_names,
+            &games,
+            jc,
+            &sinks,
+            t,
+            c,
+            d,
+            &SegParams::for_vod(step_sec, total_vod_secs),
+        );
+        let seg_titles: Vec<&str> = segs.iter().map(|s| class_names[s.class_idx].as_str()).collect();
+        assert_eq!(
+            seg_titles,
+            vec!["Minecraft", "Just Chatting", "League of Legends", "The Binding of Isaac"],
+            "Two-layer pipeline must recover all 4 scenes even with permanent +0.05 corner-webcam bias on JC, got: {segs:?}"
+        );
+        assert_eq!(segs[0].start_frame, 0);
+        assert_eq!(segs[3].end_frame, t);
+        assert!((segs[0].end_frame as isize - 100).abs() <= 2);
+        assert!((segs[1].end_frame as isize - 200).abs() <= 2);
+        assert!((segs[2].end_frame as isize - 300).abs() <= 2);
+    }
+
+    #[test]
+    fn five_scene_dark_low_contrast_intermission_never_spawns_phantom_distractor() {
+        // 5-scene synthetic VOD (T = 490 frames at 20s = 9800s):
+        //   0..100:   Minecraft             (bright/textured gameplay, luma ~ 0.52, std ~ 0.22)
+        //   100..200: Just Chatting         (full-screen webcam/browser, luma ~ 0.42, std ~ 0.16)
+        //   200..250: League of Legends     (gameplay, luma ~ 0.46, std ~ 0.20)
+        //   250..340: 90 frames of dark/low-contrast screen (luma ~ 0.05, std ~ 0.02) whose
+        //             CLIP embedding is close to a distractor game ("Palworld") AND a sink
+        //             ("Dark Loading") — placed right between two League of Legends segments!
+        //   340..390: League of Legends     (gameplay, luma ~ 0.46, std ~ 0.20)
+        //   390..490: The Binding of Isaac  (gameplay, luma ~ 0.36, std ~ 0.18)
+        //
+        // Verifies that:
+        // 1. Sink-aware `discover_active` absorbs the dark intermission into the sink class so
+        //    the distractor game ("Palworld") is never promoted to an active game.
+        // 2. 3D `nongame_mask` separates both `Just Chatting` and the dark low-contrast frames
+        //    from gameplay, recovering all 4 real scenes without any phantom distractor game.
+        let d = 32usize;
+        let c = 26usize;
+        let t = 490usize;
+        let step_sec = 20.0_f64;
+        let total_vod_secs = (t as f64) * step_sec;
+
+        let class_names: Vec<String> = (0..c)
+            .map(|j| match j {
+                0 => "Minecraft".into(),
+                1 => "Just Chatting".into(),
+                2 => "League of Legends".into(),
+                3 => "The Binding of Isaac".into(),
+                4 => "Palworld".into(), // Distractor game near the dark intermission!
+                5 => "Black Screen".into(),
+                6 => "Dark Loading".into(),
+                7 => "Game Launcher".into(),
+                8 => "Game Lobby".into(),
+                _ => format!("DistractorGame{j}"),
+            })
+            .collect();
+
+        let (games, jc, sinks) = crate::vod_game_catalog::partition_catalog_classes(&class_names);
+        assert_eq!(jc, Some(1));
+        assert_eq!(sinks, vec![5, 6, 7, 8]);
+        assert!(!games.contains(&1));
+        for &s_idx in &sinks {
+            assert!(!games.contains(&s_idx), "sink {s_idx} must not be in games");
+        }
+
+        let mut text_protos = vec![0.0_f32; c * d];
+        for j in 0..c {
+            text_protos[j * d + (j % d)] = 1.0;
+            l2_norm_in_place(&mut text_protos[j * d..(j + 1) * d]);
+        }
+
+        let mut img_embs = vec![0.0_f32; t * d];
+        let mut luma = vec![[0.0_f32; 2]; t];
+        for i in 0..t {
+            let row = &mut img_embs[i * d..(i + 1) * d];
+            let jitter = ((i % 9) as f32) * 0.003;
+            if i < 100 {
+                // Minecraft
+                row[0] = 0.85;
+                row[1] = 0.15; // mild corner webcam
+                luma[i] = [0.52 + jitter, 0.22 + jitter * 0.5];
+            } else if i < 200 {
+                // Just Chatting
+                row[1] = 0.90;
+                row[0] = 0.10;
+                luma[i] = [0.42 + jitter, 0.16 + jitter * 0.5];
+            } else if i < 250 || (340..390).contains(&i) {
+                // League of Legends (split around the 90-frame dark intermission)
+                row[2] = 0.85;
+                row[1] = 0.15;
+                luma[i] = [0.46 + jitter, 0.20 + jitter * 0.5];
+            } else if (250..340).contains(&i) {
+                // 90 frames of dark/low-contrast screen (`luma ~ 0.05`) whose embedding is close
+                // to the distractor game (`Palworld` = dim 4) AND the `Dark Loading` sink (dim 6).
+                row[4] = 0.58;
+                row[6] = 0.66;
+                row[5] = 0.30;
+                luma[i] = [0.05 + jitter * 0.5, 0.02 + jitter * 0.3];
+            } else {
+                // The Binding of Isaac
+                row[3] = 0.85;
+                row[1] = 0.15;
+                luma[i] = [0.36 + jitter, 0.18 + jitter * 0.5];
+            }
+            row[28 + (i % 3)] += 0.02;
+            l2_norm_in_place(row);
+        }
+
+        let segs = segment_vod(
+            &img_embs,
+            &luma,
+            &text_protos,
+            &class_names,
+            &games,
+            jc,
+            &sinks,
+            t,
+            c,
+            d,
+            &SegParams::for_vod(step_sec, total_vod_secs),
+        );
+        let seg_titles: Vec<&str> = segs.iter().map(|s| class_names[s.class_idx].as_str()).collect();
+        assert!(
+            !seg_titles.contains(&"Palworld"),
+            "Dark low-contrast intermission must NEVER create a phantom distractor game (`Palworld`), got: {seg_titles:?}"
+        );
+        for expected in ["Minecraft", "Just Chatting", "League of Legends", "The Binding of Isaac"] {
+            assert!(
+                seg_titles.contains(&expected),
+                "Expected real scene `{expected}` to be recovered, got: {seg_titles:?}"
+            );
+        }
+        assert_eq!(segs[0].start_frame, 0);
+        assert_eq!(segs.last().unwrap().end_frame, t);
+
+        // Also verify `luma_stats` on a dark constant frame vs. a high-contrast checkerboard.
+        let dark_rgba = vec![12u8; 16 * 16 * 4];
+        let [dm, ds] = luma_stats(&dark_rgba);
+        assert!((dm - (12.0 / 255.0)).abs() < 0.01, "expected dark mean ~0.047, got {dm}");
+        assert!(ds < 1e-4, "constant frame must have ~0 luma std, got {ds}");
+
+        let mut checker_rgba = vec![0u8; 16 * 16 * 4];
+        for idx in 0..(16 * 16) {
+            let v = if idx % 2 == 0 { 255u8 } else { 0u8 };
+            checker_rgba[idx * 4] = v;
+            checker_rgba[idx * 4 + 1] = v;
+            checker_rgba[idx * 4 + 2] = v;
+            checker_rgba[idx * 4 + 3] = 255;
+        }
+        let [cm, cs] = luma_stats(&checker_rgba);
+        assert!((cm - 0.5).abs() < 0.01 && (cs - 0.5).abs() < 0.01, "checkerboard expected [0.5, 0.5], got [{cm}, {cs}]");
+
+        // Verify `resolve_allowed_game_indices` filters when non-empty and falls back when empty.
+        let matcher = crate::vod_game_catalog::GameTitleMatcher::from_catalog(
+            crate::vod_game_catalog::default_game_catalog_file(),
+            &[],
+        );
+        let empty_resolved = resolve_allowed_game_indices(&class_names, &games, &[], &matcher);
+        assert_eq!(empty_resolved, games);
+        let filtered = resolve_allowed_game_indices(
+            &class_names,
+            &games,
+            &["Minecraft".into(), "LoL".into()],
+            &matcher,
+        );
+        assert_eq!(filtered, vec![0, 2]);
+    }
+
+    #[test]
+    fn cluster_first_four_scenes_plus_equidistant_lobby_and_allowlist() {
+        // Synthetic 5-cluster VOD (T = 490 frames at 20s = 9800s, C = 24 classes, D = 32 dims):
+        //   0..100:   Minecraft             (dim 0 + shared corner-webcam/compression offset)
+        //   100..200: Just Chatting         (dim 1)
+        //   200..250: League of Legends     (dim 2 + shared offset)
+        //   250..340: Equidistant dark/lobby cluster (dim 29 — orthogonal to all 24 catalog classes!)
+        //   340..390: League of Legends     (dim 2 + shared offset)
+        //   390..490: The Binding of Isaac  (dim 3 + shared offset)
+        let d = 32usize;
+        let c = 24usize;
+        let t = 490usize;
+        let step_sec = 20.0_f64;
+        let total_vod_secs = (t as f64) * step_sec;
+
+        let class_names: Vec<String> = (0..c)
+            .map(|j| match j {
+                0 => "Minecraft".into(),
+                1 => "Just Chatting".into(),
+                2 => "League of Legends".into(),
+                3 => "The Binding of Isaac".into(),
+                4 => "Palworld".into(),
+                _ => format!("DistractorGame{j}"),
+            })
+            .collect();
+
+        let (all_games, jc, _sinks) = crate::vod_game_catalog::partition_catalog_classes(&class_names);
+        assert_eq!(jc, Some(1));
+        let mut full_cands = all_games.clone();
+        full_cands.push(1);
+
+        let mut text_protos = vec![0.0_f32; c * d];
+        for j in 0..c {
+            text_protos[j * d + j] = 1.0;
+            l2_norm_in_place(&mut text_protos[j * d..(j + 1) * d]);
+        }
+
+        let mut img_embs = vec![0.0_f32; t * d];
+        for i in 0..t {
+            let row = &mut img_embs[i * d..(i + 1) * d];
+            // Shared persistent webcam/overlay bias on dim 31 + mild corner webcam on dim 1.
+            row[31] = 0.25;
+            let is_outlier = i % 47 == 19;
+            if is_outlier {
+                row[4] = 0.90;
+            } else if i < 100 {
+                row[0] = 0.85;
+                row[1] = 0.20;
+            } else if i < 200 {
+                row[1] = 0.92;
+            } else if i < 250 || (340..390).contains(&i) {
+                row[2] = 0.85;
+                row[1] = 0.20;
+            } else if (250..340).contains(&i) {
+                // Equidistant dark/lobby cluster: points along dim 29 (orthogonal to all 24 classes).
+                row[29] = 0.92;
+                row[28] = 0.15;
+            } else {
+                row[3] = 0.85;
+                row[1] = 0.20;
+            }
+            // Mild deterministic micro-jitter so within-cluster points are non-identical.
+            row[25 + (i % 3)] += 0.02;
+            l2_norm_in_place(row);
+        }
+
+        let empty_store = crate::vod_game_catalog::VisualPrototypeStore::default();
+        let params = SegParams::for_vod(step_sec, total_vod_secs);
+
+        let segs_auto = segment_vod_cf(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &all_games,
+            &full_cands,
+            &empty_store,
+            t,
+            c,
+            d,
+            &params,
+        );
+        let labels_auto: Vec<Option<&str>> = segs_auto
+            .iter()
+            .map(|s| s.class_idx.map(|ci| class_names[ci].as_str()))
+            .collect();
+        assert_eq!(
+            labels_auto,
+            vec![
+                Some("Minecraft"),
+                Some("Just Chatting"),
+                Some("League of Legends"),
+                None,
+                Some("League of Legends"),
+                Some("The Binding of Isaac"),
+            ],
+            "Cluster-first segmentation must name MC/JC/LoL/Isaac accurately and leave equidistant lobby as None (Break / Lobby), got: {segs_auto:?}"
+        );
+
+        // Confirmed allowlist `allow = [MC, LoL, Isaac]` (+ JC) must produce the exact same result.
+        let allow_cands = vec![0usize, 2, 3, 1];
+        let segs_allow = segment_vod_cf(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &all_games,
+            &allow_cands,
+            &empty_store,
+            t,
+            c,
+            d,
+            &params,
+        );
+        let labels_allow: Vec<Option<&str>> = segs_allow
+            .iter()
+            .map(|s| s.class_idx.map(|ci| class_names[ci].as_str()))
+            .collect();
+        assert_eq!(labels_allow, labels_auto, "Allowlist [MC, LoL, Isaac] must produce the exact same segmentation");
+    }
+
+    #[test]
+    fn visual_prototype_memory_boosts_recognition_and_persists() {
+        // Modded/shader-shifted Minecraft cluster whose raw embeddings live along dim 27
+        // (orthogonal to the text prompt on dim 0). On run 1 with an empty visual prototype store,
+        // it is safely left unnamed (`None`). After saving its centroid under `"Minecraft"` and
+        // reloading from disk, run 2 recognizes it as `Some("Minecraft")`!
+        let d = 32usize;
+        let c = 24usize;
+        let t = 240usize;
+        let step_sec = 20.0_f64;
+        let total_vod_secs = (t as f64) * step_sec;
+
+        let class_names: Vec<String> = (0..c)
+            .map(|j| match j {
+                0 => "Minecraft".into(),
+                1 => "League of Legends".into(),
+                _ => format!("DistractorGame{j}"),
+            })
+            .collect();
+        let all_games: Vec<usize> = (0..c).collect();
+
+        let mut text_protos = vec![0.0_f32; c * d];
+        for j in 0..c {
+            text_protos[j * d + j] = 1.0;
+            l2_norm_in_place(&mut text_protos[j * d..(j + 1) * d]);
+        }
+
+        let mut img_embs = vec![0.0_f32; t * d];
+        for i in 0..t {
+            let row = &mut img_embs[i * d..(i + 1) * d];
+            if i < 120 {
+                // Heavily modded Minecraft (visual appearance on dim 27, far from text dim 0).
+                row[27] = 0.95;
+            } else {
+                // Standard League of Legends (matches text dim 1).
+                row[1] = 0.95;
+            }
+            row[28 + (i % 3)] += 0.02;
+            l2_norm_in_place(row);
+        }
+
+        let params = SegParams::for_vod(step_sec, total_vod_secs);
+        let empty_store = crate::vod_game_catalog::VisualPrototypeStore::default();
+        let segs_before = segment_vod_cf(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &all_games,
+            &all_games,
+            &empty_store,
+            t,
+            c,
+            d,
+            &params,
+        );
+        assert_eq!(segs_before.len(), 2);
+        assert_eq!(segs_before[0].class_idx, None, "Before saving visual prototype, unknown modded cluster must be None");
+        assert_eq!(segs_before[1].class_idx, Some(1));
+
+        // Save the unnamed cluster's centroid under "Minecraft", verify rolling cap of 5 and disk round-trip.
+        let tmp = tempfile::tempdir().unwrap();
+        let proto_path = tmp.path().join("vod_visual_prototypes.json");
+        let mut store = crate::vod_game_catalog::VisualPrototypeStore::default();
+        for _ in 0..7 {
+            store.add_prototype("Minecraft", &segs_before[0].centroid).unwrap();
+        }
+        assert_eq!(
+            store.prototypes_for("Minecraft").len(),
+            crate::vod_game_catalog::MAX_VISUAL_PROTOTYPES_PER_GAME,
+            "Rolling store must cap prototypes at 5 per game"
+        );
+        crate::vod_game_catalog::save_visual_prototypes_to_path(&proto_path, &store).unwrap();
+        let reloaded = crate::vod_game_catalog::load_visual_prototypes_from_path(&proto_path);
+        assert_eq!(reloaded.prototypes_for("minecraft").len(), 5);
+
+        // Run 2 with reloaded visual prototype store now identifies the modded cluster as Minecraft!
+        let segs_after = segment_vod_cf(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &all_games,
+            &all_games,
+            &reloaded,
+            t,
+            c,
+            d,
+            &params,
+        );
+        let labels_after: Vec<Option<&str>> = segs_after
+            .iter()
+            .map(|s| s.class_idx.map(|ci| class_names[ci].as_str()))
+            .collect();
+        assert_eq!(
+            labels_after,
+            vec![Some("Minecraft"), Some("League of Legends")],
+            "Saved visual prototype must boost recognition on subsequent runs, got: {segs_after:?}"
+        );
+
+        // Hostile empty game name on `ai.saveVodClusterPrototype` returns a clean Err.
+        let mut s = Session::default();
+        assert!(s.execute("ai.saveVodClusterPrototype", json!({"game": "   "})).is_err());
+    }
+
+    #[test]
+    fn change_points_find_scene_boundaries() {
+        // Variable-length 4-scene VOD (`lens = [250, 90, 500, 100]`, total T = 940) with
+        // 10% outlier frames and a constant webcam component on every frame.
+        // Translation-invariant SSE gain DP + log-beta plateau selection must recover exact
+        // scene boundaries `[0, 250, 340, 840, 940]` within ±2 frames.
+        let lens = [250usize, 90, 500, 100];
+        let t: usize = lens.iter().sum();
+        let d = 32usize;
+        let mut x = vec![0.0_f32; t * d];
+        let mut offset = 0usize;
+        for (scene_idx, &len) in lens.iter().enumerate() {
+            for k in 0..len {
+                let i = offset + k;
+                let row = &mut x[i * d..(i + 1) * d];
+                // Constant corner-webcam component across all frames.
+                row[31] = 0.40;
+                if i % 10 == 3 {
+                    // 10% outlier frames pointing in a random/distractor direction.
+                    row[10 + (i % 12)] = 0.90;
+                } else {
+                    row[scene_idx] = 0.85;
+                    row[24 + (i % 4)] += 0.05;
+                }
+                l2_norm_in_place(row);
+            }
+            offset += len;
+        }
+
+        let segs = segment_by_change_points(&x, t, d, 15);
+        assert_eq!(segs.len(), 4, "expected 4 change-point segments for lens={lens:?}, got {segs:?}");
+        assert_eq!(segs[0].0, 0);
+        assert_eq!(segs[3].1, t);
+        assert!((segs[0].1 as isize - 250).abs() <= 2, "boundary 1 expected ~250, got {:?}", segs[0]);
+        assert!((segs[1].1 as isize - 340).abs() <= 2, "boundary 2 expected ~340, got {:?}", segs[1]);
+        assert!((segs[2].1 as isize - 840).abs() <= 2, "boundary 3 expected ~840, got {:?}", segs[2]);
+    }
+
+    #[test]
+    fn segment_vod_v2_names_games_honestly_and_never_hides_real_games() {
+        // 5-scene VOD (T = 490 at 20s = 9800s):
+        //   0..100:   Minecraft (ambiguous with Palworld so post < 0.50 -> "Minecraft ?", NEVER "Break / Lobby")
+        //   100..200: Just Chatting -> "Just Chatting"
+        //   200..250: League of Legends -> "League of Legends"
+        //   250..340: Dark Loading sink -> "Break / Lobby"
+        //   340..390: League of Legends -> "League of Legends"
+        //   390..490: The Binding of Isaac -> "The Binding of Isaac"
+        let d = 32usize;
+        let c = 26usize;
+        let t = 490usize;
+        let step_sec = 20.0_f64;
+        let total_vod_secs = (t as f64) * step_sec;
+
+        let class_names: Vec<String> = (0..c)
+            .map(|j| match j {
+                0 => "Minecraft".into(),
+                1 => "Just Chatting".into(),
+                2 => "League of Legends".into(),
+                3 => "The Binding of Isaac".into(),
+                4 => "Palworld".into(),
+                5 => "Black Screen".into(),
+                6 => "Dark Loading".into(),
+                7 => "Game Launcher".into(),
+                8 => "Game Lobby".into(),
+                _ => format!("DistractorGame{j}"),
+            })
+            .collect();
+
+        let (games, jc, sinks) = crate::vod_game_catalog::partition_catalog_classes(&class_names);
+        assert_eq!(jc, Some(1));
+        assert_eq!(sinks, vec![5, 6, 7, 8]);
+
+        let mut text_protos = vec![0.0_f32; c * d];
+        for j in 0..c {
+            text_protos[j * d + j] = 1.0;
+            l2_norm_in_place(&mut text_protos[j * d..(j + 1) * d]);
+        }
+
+        let mut img_embs = vec![0.0_f32; t * d];
+        for i in 0..t {
+            let row = &mut img_embs[i * d..(i + 1) * d];
+            row[31] = 0.25; // persistent corner webcam
+            if i < 100 {
+                // Minecraft edges out Palworld & DistractorGame9 closely -> post ~ 0.37 < 0.50 -> "Minecraft ?" (NOT "Break / Lobby"!)
+                row[0] = 0.562;
+                row[4] = 0.560;
+                row[9] = 0.560;
+            } else if i < 200 {
+                row[1] = 0.92;
+            } else if i < 250 || (340..390).contains(&i) {
+                row[2] = 0.90;
+            } else if (250..340).contains(&i) {
+                // Pure dark loading screen matches sink 6 ("Dark Loading") -> "Break / Lobby".
+                row[6] = 0.92;
+            } else {
+                row[3] = 0.90;
+            }
+            row[27 + (i % 3)] += 0.02;
+            l2_norm_in_place(row);
+        }
+
+        let params = SegParams::for_vod(step_sec, total_vod_secs);
+        let empty_store = crate::vod_game_catalog::VisualPrototypeStore::default();
+        let segs = segment_vod_v2(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &games,
+            jc,
+            &sinks,
+            &empty_store,
+            t,
+            c,
+            d,
+            &params,
+        );
+        let titles: Vec<&str> = segs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Minecraft ?",
+                "Just Chatting",
+                "League of Legends",
+                "Break / Lobby",
+                "League of Legends",
+                "The Binding of Isaac",
+            ],
+            "segment_vod_v2 must emit real games (with ' ?' when low confidence), 'Just Chatting', and 'Break / Lobby' only for sinks, got: {segs:?}"
+        );
+        assert!(!segs[0].confident && !segs[0].is_nongame);
+        assert!(segs[3].is_nongame);
+
+        // Saving a visual prototype for Minecraft promotes "Minecraft ?" to confident "Minecraft"!
+        let mut store = crate::vod_game_catalog::VisualPrototypeStore::default();
+        store.add_prototype("Minecraft", &segs[0].centroid).unwrap();
+        let segs_boosted = segment_vod_v2(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &games,
+            jc,
+            &sinks,
+            &store,
+            t,
+            c,
+            d,
+            &params,
+        );
+        assert_eq!(segs_boosted[0].title, "Minecraft");
+        assert!(segs_boosted[0].confident);
+
+        // Verify `segment_vod_kmeans_v2` (k=6 spherical kmeans + self-calibrated Viterbi + `name_segment`)
+        // recovers the exact same scenes and merges any over-clustered same-game splits cleanly.
+        let segs_km = segment_vod_kmeans_v2(
+            &img_embs,
+            &text_protos,
+            &class_names,
+            &games,
+            jc,
+            &sinks,
+            &store,
+            t,
+            c,
+            d,
+            &params,
+        );
+        let km_titles: Vec<&str> = segs_km.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            km_titles,
+            vec![
+                "Minecraft",
+                "Just Chatting",
+                "League of Legends",
+                "Break / Lobby",
+                "League of Legends",
+                "The Binding of Isaac",
+            ],
+            "segment_vod_kmeans_v2 must recover all 6 scenes cleanly, got: {segs_km:?}"
+        );
     }
 }

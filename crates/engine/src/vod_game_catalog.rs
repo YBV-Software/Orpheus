@@ -211,12 +211,10 @@ pub fn builtin_visual_games() -> Vec<GameCatalogEntry> {
         entry(
             "Just Chatting",
             &[
-                "streamer webcam full screen",
-                "web browser page",
-                "desktop screen",
-                "streamer face webcam talking to camera in room with microphone",
-                "person sitting in gaming chair talking to webcam with studio lighting",
-                "full screen webcam livestream talking head portrait",
+                "a streamer's webcam filling the whole screen",
+                "a web browser window with a web page",
+                "a desktop with open windows",
+                "a youtube video playing in a browser",
             ],
             &["just chatting", "q&a", "catching up"],
             &["just chatting"],
@@ -241,6 +239,11 @@ pub fn builtin_visual_games() -> Vec<GameCatalogEntry> {
             &["live coding", "pull request", "cargo test", "compiler"],
             &["live coding"],
         ),
+        // --- Non-game sink classes (excluded from output chapters & game pruning, included in EM softmax) ---
+        entry("Black Screen", &["a completely black screen"], &[], &[]),
+        entry("Dark Loading", &["a dark loading screen"], &[], &[]),
+        entry("Game Launcher", &["a game launcher or client menu with buttons"], &[], &[]),
+        entry("Game Lobby", &["a game lobby with queue and menus"], &[], &[]),
         // --- Expanded Top-80+ Most-Streamed Games ---
         entry("Dota 2", &["isometric dark fantasy MOBA Dota 2 gameplay with bottom-left square minimap and hero portrait"], &["dota 2", "roshan", "radiant", "dire", "ancient"], &["dota 2", "dota2"]),
         entry("Rust", &["first person open world survival game Rust holding AK or rock with wood base and bottom-right health hunger bars"], &["rust", "tool cupboard", "sleeping bag", "sulfur"], &["rust", "rustclient"]),
@@ -1693,6 +1696,50 @@ Unity
 Godot
 ";
 
+/// Partition evaluation catalog class indices into `(games, jc, sinks)`:
+/// - `games`: playable video games
+/// - `jc`: `"Just Chatting"`
+/// - `sinks`: non-game sink classes (`Black Screen`, `Dark Loading`, `Game Launcher`, `Game Lobby`,
+///   `Loading / Black`, etc.) excluded from output chapters and game pruning, but included in EM softmax.
+pub fn partition_catalog_classes(class_names: &[String]) -> (Vec<usize>, Option<usize>, Vec<usize>) {
+    let mut games = Vec::with_capacity(class_names.len());
+    let mut jc = None;
+    let mut sinks = Vec::new();
+    for (idx, name) in class_names.iter().enumerate() {
+        let low = name.trim().to_ascii_lowercase();
+        if low == "just chatting" {
+            jc = Some(idx);
+        } else if matches!(
+            low.as_str(),
+            "black screen" | "dark loading" | "game launcher" | "game lobby" | "loading / black" | "loading" | "black" | "intro / brb" | "brb"
+        ) {
+            sinks.push(idx);
+        } else if matches!(low.as_str(), "reacting" | "live coding") {
+            // Excluded from game EM.
+        } else {
+            games.push(idx);
+        }
+    }
+    (games, jc, sinks)
+}
+
+/// Non-binding filename game suggestions for the UI's "Games in VOD" input field.
+pub fn suggest_games_from_paths(paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let matcher = GameTitleMatcher::from_catalog(default_game_catalog_file(), &[]);
+    let mut out = Vec::new();
+    for path in paths {
+        for title in matcher.filename_candidate_titles(path) {
+            if !out.iter().any(|g: &String| g.eq_ignore_ascii_case(&title)) {
+                out.push(title);
+            }
+        }
+    }
+    out
+}
+
 /// Normalize text to lowercase ASCII/Unicode words separated by single spaces, padded on both ends.
 pub fn normalize_game_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
@@ -1785,9 +1832,14 @@ impl GameTitleMatcher {
             let key = b.title.to_ascii_lowercase();
             if let Some(&idx) = by_lower.get(&key) {
                 let existing = &mut catalog.visual_games[idx];
-                for prompt in b.prompts {
-                    if !existing.prompts.iter().any(|p| p.eq_ignore_ascii_case(&prompt)) {
-                        existing.prompts.push(prompt);
+                if existing.title.eq_ignore_ascii_case("Just Chatting") {
+                    // Strictly use the clean full-screen non-gameplay prompts for Just Chatting.
+                    existing.prompts = b.prompts;
+                } else {
+                    for prompt in b.prompts {
+                        if !existing.prompts.iter().any(|p| p.eq_ignore_ascii_case(&prompt)) {
+                            existing.prompts.push(prompt);
+                        }
                     }
                 }
                 for alias in b.aliases {
@@ -1852,7 +1904,10 @@ impl GameTitleMatcher {
 
         // 2. Register visual catalog titles & aliases.
         for g in &catalog.visual_games {
-            if matches!(g.title.as_str(), "Just Chatting" | "Reacting" | "Live Coding") {
+            if matches!(
+                g.title.as_str(),
+                "Just Chatting" | "Reacting" | "Live Coding" | "Black Screen" | "Dark Loading" | "Game Launcher" | "Game Lobby"
+            ) {
                 continue;
             }
             register_needle(&g.title, &g.title, false, true);
@@ -2161,4 +2216,141 @@ fn extract_clean_game_name_from_prefix(prefix: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// Maximum number of rolling L2-normalized CLIP visual prototypes stored per game.
+pub const MAX_VISUAL_PROTOTYPES_PER_GAME: usize = 5;
+const MAX_VISUAL_PROTOTYPES_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PROTOTYPE_DIM: usize = 4096;
+
+/// Persistent streamer-confirmed per-game CLIP visual prototype embeddings
+/// stored at `%AppData%\Orpheus\vod_visual_prototypes.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualPrototypeStore {
+    #[serde(default = "default_proto_store_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub prototypes: HashMap<String, Vec<Vec<f32>>>,
+}
+
+fn default_proto_store_version() -> u32 {
+    1
+}
+
+impl Default for VisualPrototypeStore {
+    fn default() -> Self {
+        Self { version: 1, prototypes: HashMap::new() }
+    }
+}
+
+fn l2_normalize_embedding(v: &[f32]) -> Option<Vec<f32>> {
+    if v.is_empty() || v.len() > MAX_PROTOTYPE_DIM || !v.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let norm = v.iter().map(|x| f64::from(*x) * f64::from(*x)).sum::<f64>().sqrt();
+    if !norm.is_finite() || norm <= 1e-8 {
+        return None;
+    }
+    let inv = (1.0 / norm) as f32;
+    Some(v.iter().map(|x| x * inv).collect())
+}
+
+impl VisualPrototypeStore {
+    /// Add a confirmed L2-normalized CLIP embedding for `game` (rolling cap of 5 per game).
+    /// Returns the total prototype count stored for `game`, or `None` if input is invalid.
+    pub fn add_prototype(&mut self, game: &str, embedding: &[f32]) -> Option<usize> {
+        let trimmed = game.trim();
+        if trimmed.is_empty() || trimmed.len() > 120 {
+            return None;
+        }
+        let norm_emb = l2_normalize_embedding(embedding)?;
+        let existing_key = self
+            .prototypes
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .unwrap_or_else(|| trimmed.to_string());
+        let entry = self.prototypes.entry(existing_key).or_default();
+        entry.push(norm_emb);
+        if entry.len() > MAX_VISUAL_PROTOTYPES_PER_GAME {
+            let excess = entry.len() - MAX_VISUAL_PROTOTYPES_PER_GAME;
+            entry.drain(0..excess);
+        }
+        Some(entry.len())
+    }
+
+    /// Look up saved L2-normalized visual prototypes for `game` (case-insensitive).
+    pub fn prototypes_for(&self, game: &str) -> &[Vec<f32>] {
+        let trimmed = game.trim();
+        if let Some(v) = self.prototypes.get(trimmed) {
+            return v.as_slice();
+        }
+        for (k, v) in &self.prototypes {
+            if k.eq_ignore_ascii_case(trimmed) {
+                return v.as_slice();
+            }
+        }
+        &[]
+    }
+
+    /// True if no visual prototypes have been saved yet.
+    pub fn is_empty(&self) -> bool {
+        self.prototypes.values().all(Vec::is_empty)
+    }
+}
+
+/// Default path for persistent streamer visual prototypes (`%AppData%\Orpheus\vod_visual_prototypes.json`).
+pub fn visual_prototypes_path() -> Option<PathBuf> {
+    crate::autosave::default_data_dir().map(|d| d.join("vod_visual_prototypes.json"))
+}
+
+/// Load [`VisualPrototypeStore`] from `path` safely (bounded size, validates finite normalized vectors).
+pub fn load_visual_prototypes_from_path(path: &Path) -> VisualPrototypeStore {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return VisualPrototypeStore::default();
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_VISUAL_PROTOTYPES_BYTES {
+        return VisualPrototypeStore::default();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return VisualPrototypeStore::default();
+    };
+    let Ok(parsed) = serde_json::from_str::<VisualPrototypeStore>(&raw) else {
+        return VisualPrototypeStore::default();
+    };
+    let mut clean = VisualPrototypeStore::default();
+    for (game, vecs) in parsed.prototypes {
+        for emb in vecs {
+            let _ = clean.add_prototype(&game, &emb);
+        }
+    }
+    clean
+}
+
+/// Load [`VisualPrototypeStore`] from the default `%AppData%\Orpheus\vod_visual_prototypes.json`.
+pub fn load_visual_prototypes() -> VisualPrototypeStore {
+    visual_prototypes_path()
+        .map(|p| load_visual_prototypes_from_path(&p))
+        .unwrap_or_default()
+}
+
+/// Save [`VisualPrototypeStore`] to `path`.
+pub fn save_visual_prototypes_to_path(path: &Path, store: &VisualPrototypeStore) -> std::result::Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create visual prototypes dir: {e}"))?;
+    }
+    let body = serde_json::to_string_pretty(store).map_err(|e| format!("failed to serialize visual prototypes: {e}"))?;
+    std::fs::write(path, body).map_err(|e| format!("failed to write visual prototypes: {e}"))
+}
+
+/// Append a confirmed visual prototype for `game` to `%AppData%\Orpheus\vod_visual_prototypes.json`.
+pub fn record_visual_prototype(game: &str, embedding: &[f32]) -> std::result::Result<usize, String> {
+    let path = visual_prototypes_path().ok_or_else(|| "Unable to resolve application data directory".to_string())?;
+    let mut store = load_visual_prototypes_from_path(&path);
+    let count = store
+        .add_prototype(game, embedding)
+        .ok_or_else(|| format!("Invalid game title or CLIP embedding for '{game}'"))?;
+    save_visual_prototypes_to_path(&path, &store)?;
+    Ok(count)
 }

@@ -451,7 +451,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let status = cached_subtitle_status(ui.ctx(), !refresh_status);
 
     let tabs = [
-        TabItem { value: AiToolsTab::AllInOne, auto_id: "ai.tab.allInOne", label: tl!("All-In-One") },
+        TabItem { value: AiToolsTab::AllInOne, auto_id: "ai.tab.allInOne", label: tl!("All-In-One (BETA)") },
         TabItem { value: AiToolsTab::AudioText, auto_id: "ai.tab.audioText", label: tl!("Audio & Text") },
         TabItem { value: AiToolsTab::VideoVisuals, auto_id: "ai.tab.videoVisuals", label: tl!("Video & Visuals") },
     ];
@@ -1310,6 +1310,71 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
 
         draw_vod_compute_selector(app, ui, status);
 
+        // Auto-populate non-binding filename suggestions into "Games in VOD" whenever the
+        // timeline's video clip paths change, without restricting detection until confirmed.
+        let clip_paths: Vec<String> = app
+            .session
+            .active_sequence()
+            .map(|seq| {
+                let mut paths = Vec::new();
+                for tr in &seq.video_tracks {
+                    if tr.locked {
+                        continue;
+                    }
+                    for item in &tr.items {
+                        if let Some(pi) = app.session.project.item(item.item)
+                            && let filmcraft_project::ItemKind::Media(mc) = &pi.kind
+                            && let filmcraft_project::MediaRef::File { path } = &mc.media
+                            && !paths.iter().any(|p| p == path)
+                        {
+                            paths.push(path.clone());
+                        }
+                    }
+                }
+                paths
+            })
+            .unwrap_or_default();
+        let media_key = clip_paths.join("\n");
+        if media_key != app.ui.ai_tools.vod_games_suggested_key {
+            app.ui.ai_tools.vod_games_suggested_key = media_key;
+            if !app.ui.ai_tools.vod_games_confirmed {
+                let suggested = filmcraft_engine::vod_game_catalog::suggest_games_from_paths(&clip_paths);
+                app.ui.ai_tools.vod_games_input = suggested.join(", ");
+            }
+        }
+
+        it::setting_row(ui, tl!("Games in VOD"), |ui, ctrl_w| {
+            let r = it::text_input(ui, &mut app.ui.ai_tools.vod_games_input, "Auto-detect all games (optional)", ctrl_w);
+            if r.changed() {
+                app.ui.ai_tools.vod_games_confirmed = !app.ui.ai_tools.vod_games_input.trim().is_empty();
+            }
+            app.auto.add("ai.vodChapters.gamesInVod", r.rect, tl!("Games in VOD"));
+        });
+
+        let has_vod_games_text = !app.ui.ai_tools.vod_games_input.trim().is_empty();
+        if has_vod_games_text || app.ui.ai_tools.vod_games_confirmed {
+            ui.horizontal(|ui| {
+                let (caption, color) = if app.ui.ai_tools.vod_games_confirmed && has_vod_games_text {
+                    (tl!("Confirmed allowlist"), it::ACCENT)
+                } else {
+                    (tl!("Suggestion only (auto-detecting all)"), it::TEXT_DIM)
+                };
+                ui.add(egui::Label::new(egui::RichText::new(caption).font(it::font_caption()).color(color)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if app.ui.ai_tools.vod_games_confirmed {
+                        if it::ghost_button_sized(ui, &mut app.auto, "ai.vodChapters.resetGames", tl!("Auto"), None, None, 22.0, true) {
+                            app.ui.ai_tools.vod_games_confirmed = false;
+                            app.ui.ai_tools.vod_games_input.clear();
+                        }
+                    } else if has_vod_games_text
+                        && it::ghost_button_sized(ui, &mut app.auto, "ai.vodChapters.confirmGames", tl!("Confirm"), None, None, 22.0, true)
+                    {
+                        app.ui.ai_tools.vod_games_confirmed = true;
+                    }
+                });
+            });
+        }
+
         it::setting_row(ui, tl!("Custom Game Hints (optional)"), |ui, ctrl_w| {
             let r = it::text_input(ui, &mut app.ui.ai_tools.vod_custom_game_hints, "e.g. Arc Raiders, Bodycam, Assetto Corsa", ctrl_w);
             app.auto.add("ai.vodChapters.customGames", r.rect, tl!("Custom Game Hints (optional)"));
@@ -1352,6 +1417,11 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
             let ctx = ui.ctx().clone();
             let ollama = app.ui.ai_tools.all_in_one_ollama_url.trim().to_string();
             let custom_games = app.ui.ai_tools.vod_custom_game_hints.trim().to_string();
+            let allowed_games = if app.ui.ai_tools.vod_games_confirmed {
+                app.ui.ai_tools.vod_games_input.trim().to_string()
+            } else {
+                String::new()
+            };
             let split_sub = app.ui.ai_tools.vod_split_sub_chapters;
             let compute_device = app.ui.ai_tools.vod_compute_device.as_id();
             let _ = crate::menus::invoke(
@@ -1364,14 +1434,131 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
                     "computeDevice": compute_device,
                     "ollamaUrl": ollama,
                     "customGames": custom_games,
+                    "allowedGames": allowed_games,
                 }),
             );
+        }
+
+        if !app.session.last_vod_chapters.is_empty() {
+            draw_vod_chapter_review_section(app, ui);
         }
 
         if chapter_count > 0 {
             draw_vod_batch_export_section(app, ui, chapter_count);
         }
     });
+}
+
+fn draw_vod_chapter_review_section(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.add_space(it::SPACE_XS);
+    it::inline_divider(ui);
+    ui.add_space(it::SPACE_XS);
+
+    ui.label(egui::RichText::new(tl!("Review Chapters & Visual Memory")).font(it::font_value_semibold()).color(it::TEXT_PRIMARY));
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(tl!("Relabel any chapter and click Save Visual to remember your stream's look for future VODs"))
+                .font(it::font_caption())
+                .color(it::TEXT_DIM),
+        )
+        .wrap(),
+    );
+    ui.add_space(it::SPACE_XS);
+
+    // Build game choice list: Just Chatting + built-in non-sink games + user hints.
+    let mut game_choices: Vec<String> = vec!["Just Chatting".into()];
+    for g in filmcraft_engine::vod_game_catalog::builtin_visual_games() {
+        let low = g.title.to_ascii_lowercase();
+        let is_sink = matches!(
+            low.as_str(),
+            "black screen" | "dark loading" | "game launcher" | "game lobby" | "loading / black" | "just chatting"
+        );
+        if !is_sink && !game_choices.iter().any(|x| x.eq_ignore_ascii_case(&g.title)) {
+            game_choices.push(g.title);
+        }
+    }
+    for hint in filmcraft_engine::vod_game_catalog::parse_custom_game_hints(&app.ui.ai_tools.vod_custom_game_hints)
+        .into_iter()
+        .chain(filmcraft_engine::vod_game_catalog::parse_custom_game_hints(&app.ui.ai_tools.vod_games_input))
+    {
+        if !game_choices.iter().any(|x| x.eq_ignore_ascii_case(&hint)) {
+            game_choices.push(hint);
+        }
+    }
+
+    let clusters = app.session.last_vod_chapters.clone();
+    if app.ui.ai_tools.vod_chapter_relabel_picks.len() != clusters.len() {
+        app.ui.ai_tools.vod_chapter_relabel_picks = clusters
+            .iter()
+            .map(|c| {
+                if c.is_unnamed {
+                    game_choices.first().cloned().unwrap_or_else(|| "Just Chatting".into())
+                } else {
+                    c.title.clone()
+                }
+            })
+            .collect();
+    }
+
+    let mut pending_save: Option<(usize, String)> = None;
+    for (idx, ch) in clusters.iter().enumerate() {
+        let range = format!(
+            "{}–{}",
+            filmcraft_engine::vod_chapters::format_hms_ms(ch.start_ms),
+            filmcraft_engine::vod_chapters::format_hms_ms(ch.end_ms)
+        );
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(&range).font(it::font_caption()).color(it::TEXT_DIM));
+            let title_color = if ch.is_unnamed { it::ACCENT } else { it::TEXT_PRIMARY };
+            ui.add(egui::Label::new(egui::RichText::new(&ch.title).font(it::font_caption()).color(title_color)).truncate());
+        });
+
+        let Some(pick) = app.ui.ai_tools.vod_chapter_relabel_picks.get_mut(idx) else {
+            continue;
+        };
+        let avail_w = ui.available_width();
+        let combo_w = (avail_w - 92.0).max(90.0);
+        ui.horizontal(|ui| {
+            let combo_resp = craft_ui::ComboBox::from_id_salt(("ai.vodChapters.relabel", idx))
+                .width(combo_w)
+                .selected_text(pick.as_str())
+                .show_ui(ui, |ui| {
+                    for opt in &game_choices {
+                        ui.selectable_value(pick, opt.clone(), opt);
+                    }
+                });
+            app.auto.add(&format!("ai.vodChapters.relabel.{idx}"), combo_resp.response.rect, tl!("Chapter Game"));
+
+            let can_save = !ch.centroid.is_empty() && !pick.trim().is_empty();
+            if it::ghost_button_sized(
+                ui,
+                &mut app.auto,
+                &format!("ai.vodChapters.saveVisual.{idx}"),
+                tl!("Save Visual"),
+                None,
+                None,
+                22.0,
+                can_save,
+            ) {
+                pending_save = Some((idx, pick.clone()));
+            }
+        });
+        ui.add_space(2.0);
+    }
+
+    if let Some((idx, game)) = pending_save {
+        let ctx = ui.ctx().clone();
+        let _ = crate::menus::invoke(
+            app,
+            &ctx,
+            "ai.saveVodClusterPrototype",
+            json!({
+                "chapterIndex": idx,
+                "game": game,
+                "relabel": true,
+            }),
+        );
+    }
 }
 
 fn open_dir_in_os(path: &std::path::Path) {
@@ -1605,7 +1792,7 @@ fn draw_all_in_one_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, scroll_h: f32)
     let spec = SectionCardSpec {
         id: "allInOne",
         title: tl!("Orpheus All-In-One"),
-        badge: None,
+        badge: Some((tl!("BETA, Not Recommended"), false)),
         help_id: "ai.help.allInOne",
         help_tooltip: tl!("Pick a deterministic Editing Skill Recipe or describe edits in plain text. Needs a selected recipe, prompt, or attached files."),
         collapsible: false,
@@ -1613,6 +1800,15 @@ fn draw_all_in_one_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, scroll_h: f32)
     };
 
     draw_card(app, ui, &spec, |app, ui, inner_w| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl!("(BETA, Not Recommended) — experimental multi-step assistant. For best reliability, use the dedicated Audio & Text or Video & Visuals tools."))
+                    .font(it::font_caption())
+                    .color(it::TEXT_DIM),
+            )
+            .wrap(),
+        );
+        ui.add_space(it::SPACE_XS);
         let active_recipe = draw_skill_recipes_section(app, ui, inner_w);
 
         ui.add_space(it::SPACE_XS);

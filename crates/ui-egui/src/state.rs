@@ -254,6 +254,14 @@ pub struct AiToolsState {
     #[serde(default)]
     pub vod_custom_game_hints: String,
     #[serde(default)]
+    pub vod_games_input: String,
+    #[serde(default)]
+    pub vod_games_confirmed: bool,
+    #[serde(skip)]
+    pub vod_games_suggested_key: String,
+    #[serde(skip)]
+    pub vod_chapter_relabel_picks: Vec<String>,
+    #[serde(default)]
     pub vod_split_sub_chapters: bool,
     #[serde(default)]
     pub vod_compute_device: filmcraft_engine::ai_models::AiExecutionMode,
@@ -387,6 +395,10 @@ impl Default for AiToolsState {
             all_in_one_ollama_url: "http://127.0.0.1:11434".into(),
             selected_skill_recipe_id: None,
             vod_custom_game_hints: String::new(),
+            vod_games_input: String::new(),
+            vod_games_confirmed: false,
+            vod_games_suggested_key: String::new(),
+            vod_chapter_relabel_picks: Vec::new(),
             vod_split_sub_chapters: false,
             vod_compute_device: filmcraft_engine::ai_models::AiExecutionMode::Auto,
             vod_export_dir: String::new(),
