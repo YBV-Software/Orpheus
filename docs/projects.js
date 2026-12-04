@@ -13,13 +13,13 @@ window.YBV_DONATION_GOAL = {
 
 window.ORPHEUS_RELEASE = {
   name: "Orpheus",
-  version: "v1.0.13",
-  installerFilename: "Orpheus-v1.0.13-Setup.exe",
+  version: "v1.0.14",
+  installerFilename: "Orpheus-v1.0.14-Setup.exe",
   sizeBytes: 40946089,
   sizeLabel: "40,946,089 bytes (39.05 MB)",
   sha256: "532dbd53b2c33086fd320b94d4b7b57ac4c1925d6a770ec3f1972b7208369a94",
-  downloadUrl: "https://github.com/YBV-Software/Orpheus/releases/download/v1.0.13/Orpheus-v1.0.13-Setup.exe",
-  releaseTagUrl: "https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.13",
+  downloadUrl: "https://github.com/YBV-Software/Orpheus/releases/download/v1.0.14/Orpheus-v1.0.14-Setup.exe",
+  releaseTagUrl: "https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.14",
   repoUrl: "https://github.com/YBV-Software/Orpheus",
   hubUrl: "https://ybv-software.github.io/",
 };

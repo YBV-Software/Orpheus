@@ -822,11 +822,13 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
     ui.add_space(6.0);
     group(ui, &tt, tl!("AI Models"), |ui| {
         for kind in AiModelKind::ALL {
-            let installed = detect_model(kind, None).is_some();
+            let installed_path = detect_model(kind, None);
+            let installed = installed_path.is_some();
+            let size_bytes = installed_path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or_else(|| kind.approx_bytes());
             let (lvl, rec_for_specs) = model_readiness_for_specs(kind, gpu.as_ref(), ram_mb);
             let (lvl_fg, lvl_fill, lvl_tag) = readiness_colors(lvl, dark);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(crate::i18n::t(kind.label())).color(tt.text));
+                ui.label(egui::RichText::new(format!("{} (~{})", crate::i18n::t(kind.label()), mb(size_bytes))).color(tt.text));
                 if rec_for_specs {
                     draw_pill_tag(
                         ui,
@@ -837,9 +839,23 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
                 }
                 draw_pill_tag(ui, lvl_tag, lvl_fg, lvl_fill);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (badge, col) =
-                        if installed { (tl!("Ready offline"), Color32::from_rgb(0x10, 0xB9, 0x81)) } else { (tl!("Not downloaded"), tt.text_dim) };
-                    ui.label(egui::RichText::new(badge).small().color(col));
+                    if installed {
+                        let del_btn = ui.small_button(tl!("Delete"));
+                        app.auto.add(&format!("settings.aiModels.delete.{}", kind.as_id()), del_btn.rect, tl!("Delete"));
+                        if del_btn.clicked() {
+                            let ctx = ui.ctx().clone();
+                            let _ = crate::menus::invoke(app, &ctx, "ai.deleteModel", json!({ "model": kind.as_id() }));
+                        }
+                        ui.label(egui::RichText::new(tl!("Ready offline")).small().color(Color32::from_rgb(0x10, 0xB9, 0x81)));
+                    } else {
+                        let dl_btn = ui.small_button(tl!("Download"));
+                        app.auto.add(&format!("settings.aiModels.download.{}", kind.as_id()), dl_btn.rect, tl!("Download"));
+                        if dl_btn.clicked() {
+                            let ctx = ui.ctx().clone();
+                            let _ = crate::menus::invoke(app, &ctx, "ai.downloadModel", json!({ "model": kind.as_id() }));
+                        }
+                        ui.label(egui::RichText::new(tl!("Not downloaded")).small().color(tt.text_dim));
+                    }
                 });
             });
         }
@@ -869,12 +885,16 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
             let done = job.progress.done.load(std::sync::atomic::Ordering::Relaxed);
             let total = job.progress.total.load(std::sync::atomic::Ordering::Relaxed).max(1);
             let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
-            ui.add(egui::ProgressBar::new(frac).text(tl!("Downloading AI models…")));
+            let status_txt = job.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let bar_txt = if status_txt.is_empty() { tl!("Downloading AI models…").to_string() } else { status_txt };
+            ui.add(egui::ProgressBar::new(frac).text(bar_txt));
         } else if all_models_installed() {
             ui.label(egui::RichText::new(tl!("All AI ONNX models are ready offline.")).color(Color32::from_rgb(0x10, 0xB9, 0x81)));
         } else {
-            let btn = ui.button(tl!("Download AI Models (~45 MB)"));
-            app.auto.add("settings.aiModels.downloadAll", btn.rect, tl!("Download AI Models (~45 MB)"));
+            let missing_bytes: u64 = AiModelKind::ALL.iter().filter(|&&k| detect_model(k, None).is_none()).map(|k| k.approx_bytes()).sum();
+            let dl_all_label = format!("Download All Missing AI Models (~{})", mb(missing_bytes));
+            let btn = ui.button(&dl_all_label);
+            app.auto.add("settings.aiModels.downloadAll", btn.rect, &dl_all_label);
             if btn.clicked() {
                 let ctx = ui.ctx().clone();
                 let _ = crate::menus::invoke(app, &ctx, "ai.downloadAllAiModels", json!({}));

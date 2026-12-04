@@ -1492,6 +1492,18 @@ pub(crate) fn run_whisper_cli(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn download_url_to_path(url: &str, dest: &Path, approx_bytes: u64, prog: &Progress) -> std::result::Result<(), String> {
+    download_url_to_path_with_offset(url, dest, approx_bytes, prog, 0, 0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn download_url_to_path_with_offset(
+    url: &str,
+    dest: &Path,
+    approx_bytes: u64,
+    prog: &Progress,
+    base_done: u64,
+    total_all: u64,
+) -> std::result::Result<(), String> {
     let parent = dest.parent().ok_or_else(|| "invalid model path".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create models folder: {e}"))?;
     let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("model.bin");
@@ -1510,15 +1522,18 @@ pub fn download_url_to_path(url: &str, dest: &Path, approx_bytes: u64, prog: &Pr
     *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("Connecting for {name}…");
     let resp = agent.get(url).call().map_err(|e| format!("download failed: {e}"))?;
     let content_len = resp.headers().get("Content-Length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()).filter(|&n| n > 0);
-    let total = content_len.unwrap_or(approx_bytes.max(1));
-    prog.total.store(total, Ordering::Relaxed);
+    let file_total = content_len.unwrap_or(approx_bytes.max(1));
+    let overall_total = if total_all > 0 { total_all.max(base_done.saturating_add(file_total)) } else { file_total };
+    prog.total.store(overall_total, Ordering::Relaxed);
 
     let file = std::fs::File::create(&part).map_err(|e| format!("create temp model file: {e}"))?;
     let mut writer = BufWriter::with_capacity(128 * 1024, file);
     let mut reader = BufReader::new(resp.into_body().into_reader());
     let mut buf = vec![0u8; 64 * 1024];
     let mut done = 0u64;
-    *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("Downloading {name}");
+    let started_at = web_time::Instant::now();
+    let mut last_status_at = started_at;
+    *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("Downloading {name}…");
 
     loop {
         if prog.cancel.load(Ordering::Relaxed) {
@@ -1541,9 +1556,17 @@ pub fn download_url_to_path(url: &str, dest: &Path, approx_bytes: u64, prog: &Pr
             return Err(format!("write model file: {e}"));
         }
         done = done.saturating_add(n as u64);
-        prog.done.store(done, Ordering::Relaxed);
-        if done > total {
-            prog.total.store(done, Ordering::Relaxed);
+        let overall_done = base_done.saturating_add(done);
+        prog.done.store(overall_done, Ordering::Relaxed);
+        if overall_done > overall_total {
+            prog.total.store(overall_done, Ordering::Relaxed);
+        }
+        if last_status_at.elapsed() >= Duration::from_millis(200) {
+            last_status_at = web_time::Instant::now();
+            let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+            let mb_s = (done as f64 / 1_048_576.0) / elapsed;
+            let pct = ((overall_done as f64 / overall_total.max(1) as f64) * 100.0).clamp(0.0, 100.0);
+            *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("Downloading {name} — {pct:.0}% ({mb_s:.1} MB/s)");
         }
     }
 
@@ -1561,6 +1584,18 @@ pub fn download_url_to_path(url: &str, dest: &Path, approx_bytes: u64, prog: &Pr
 
 #[cfg(target_arch = "wasm32")]
 pub fn download_url_to_path(_url: &str, _dest: &Path, _approx_bytes: u64, _prog: &Progress) -> std::result::Result<(), String> {
+    Err("model downloads are unavailable on wasm32".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn download_url_to_path_with_offset(
+    _url: &str,
+    _dest: &Path,
+    _approx_bytes: u64,
+    _prog: &Progress,
+    _base_done: u64,
+    _total_all: u64,
+) -> std::result::Result<(), String> {
     Err("model downloads are unavailable on wasm32".into())
 }
 

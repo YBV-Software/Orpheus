@@ -17,11 +17,17 @@
 
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Read as _;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use filmcraft_export::{Progress, Report};
-use filmcraft_project::{ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, Project, Sequence};
+use filmcraft_media::FrameRequest;
+use filmcraft_project::{ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaRef, Project, Sequence};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeDisplay, format_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -270,12 +276,158 @@ pub fn latest_cached_clips(s: &Session, preset: ViralDurationPreset) -> Option<&
     cached_for_session(s, preset).map(|c| c.clips.as_slice())
 }
 
-/// Coarse 100 ms RMS energy curve derived from mono PCM samples.
+/// Coarse 100 ms RMS energy curve + optional 1-second YAMNet audio event scores derived from mono PCM.
 struct AudioEnergyProfile {
     bins: Vec<f64>,
     baseline_rms: f64,
     silence_floor: f64,
     origin_ms: u64,
+    /// Optional 1-second YAMNet high-engagement AudioSet event scores `(peak_score_0_1, top_label)`.
+    yamnet_bins: Vec<(f64, &'static str)>,
+}
+
+/// 1-second visual scene-change & motion intensity curve (`0.0..=1.0`) for catching clutch plays,
+/// crashes, and sudden action even when the streamer is silent.
+#[derive(Clone, Debug, Default)]
+pub struct VisualActionProfile {
+    pub bins_1s: Vec<f64>,
+    pub origin_ms: u64,
+}
+
+impl VisualActionProfile {
+    pub fn window_score(&self, start_ms: u64, end_ms: u64) -> f64 {
+        if self.bins_1s.is_empty() || end_ms <= self.origin_ms {
+            return 0.0;
+        }
+        let i0 = ((start_ms.saturating_sub(self.origin_ms) / 1000) as usize).min(self.bins_1s.len());
+        let i1 = (end_ms.saturating_sub(self.origin_ms).div_ceil(1000) as usize).min(self.bins_1s.len());
+        if i1 <= i0 {
+            return 0.0;
+        }
+        let slice = &self.bins_1s[i0..i1];
+        let peak = slice.iter().copied().fold(0.0_f64, f64::max);
+        let mean = slice.iter().sum::<f64>() / slice.len() as f64;
+        (0.60 * peak + 0.40 * mean).clamp(0.0, 1.0)
+    }
+}
+
+/// Parse FFmpeg `scdet` metadata output lines (`pts_time:...` + `lavfi.scd.score=...`) into 1-second
+/// normalized visual action bins.
+pub fn parse_ffmpeg_scdet_output(stderr: &str, duration_sec: f64) -> VisualActionProfile {
+    let n_bins = (duration_sec.ceil().max(1.0) as usize).min(24 * 3600);
+    let mut bins = vec![0.0_f64; n_bins];
+    let mut cur_sec = 0usize;
+    for line in stderr.lines() {
+        if let Some(pos) = line.find("pts_time:") {
+            let rest = &line[pos + 9..];
+            let token = rest.split_whitespace().next().unwrap_or("");
+            if let Ok(t) = token.parse::<f64>()
+                && t.is_finite()
+                && t >= 0.0
+            {
+                cur_sec = (t.floor() as usize).min(n_bins.saturating_sub(1));
+            }
+        }
+        if let Some(pos) = line.find("lavfi.scd.score=") {
+            let rest = &line[pos + 16..];
+            let token = rest.split_whitespace().next().unwrap_or("");
+            if let Ok(sc) = token.parse::<f64>()
+                && sc.is_finite()
+                && sc > 0.0
+            {
+                let norm = (sc / 40.0).clamp(0.0, 1.0);
+                if let Some(slot) = bins.get_mut(cur_sec) {
+                    *slot = slot.max(norm);
+                }
+            }
+        }
+    }
+    VisualActionProfile { bins_1s: bins, origin_ms: 0 }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_visual_action_ffmpeg(path: &str, start_sec: f64, duration_sec: f64) -> Option<VisualActionProfile> {
+    if path.trim().is_empty() || !std::path::Path::new(path).is_file() || !duration_sec.is_finite() || duration_sec <= 0.5 {
+        return None;
+    }
+    let clamped_dur = duration_sec.min(4.0 * 3600.0);
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "info",
+        "-ss",
+        &format!("{:.3}", start_sec.max(0.0)),
+        "-t",
+        &format!("{:.3}", clamped_dur),
+        "-i",
+        path,
+        "-vf",
+        "fps=2,scale=160:-1,scdet=t=8,metadata=print",
+        "-f",
+        "null",
+        "-",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.contains("lavfi.scd.score=") {
+        return None;
+    }
+    Some(parse_ffmpeg_scdet_output(&stderr, clamped_dur))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn probe_visual_action_ffmpeg(_path: &str, _start_sec: f64, _duration_sec: f64) -> Option<VisualActionProfile> {
+    None
+}
+
+/// Pure-Rust fallback visual motion profile via sparse frame luma differencing.
+fn probe_visual_action_from_source(
+    src: &dyn filmcraft_media::MediaSource,
+    source_in_sec: f64,
+    duration_sec: f64,
+    origin_ms: u64,
+    prog: &Progress,
+) -> Option<VisualActionProfile> {
+    if !duration_sec.is_finite() || duration_sec <= 1.0 {
+        return None;
+    }
+    let n_secs = (duration_sec.ceil() as usize).clamp(1, 24 * 3600);
+    let step_sec = (n_secs as f64 / 360.0).max(1.0);
+    let mut bins = vec![0.0_f64; n_secs];
+    let mut prev_luma: Option<Vec<u8>> = None;
+    let mut t = 0.0_f64;
+    while t < duration_sec {
+        if prog.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let media_t = Tick::from_seconds_f64((source_in_sec + t).max(0.0));
+        if let Ok(frame) = src.video_frame(FrameRequest { time: media_t, scale: 0.125 }) {
+            let rgba = frame.to_rgba8();
+            let luma: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| ((u16::from(p[0]) * 77 + u16::from(p[1]) * 150 + u16::from(p[2]) * 29) >> 8) as u8).collect();
+            if let Some(ref prev) = prev_luma
+                && prev.len() == luma.len()
+                && !luma.is_empty()
+            {
+                let diff_sum: u64 = prev.iter().zip(luma.iter()).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+                let mad = (diff_sum as f64 / (luma.len() as f64 * 255.0)).clamp(0.0, 1.0);
+                let norm = (mad * 4.5).clamp(0.0, 1.0);
+                let b0 = (t.floor() as usize).min(n_secs - 1);
+                let b1 = ((t + step_sec).ceil() as usize).min(n_secs);
+                for slot in &mut bins[b0..b1] {
+                    *slot = slot.max(norm);
+                }
+            }
+            prev_luma = Some(luma);
+        }
+        t += step_sec;
+    }
+    Some(VisualActionProfile { bins_1s: bins, origin_ms })
 }
 
 impl AudioEnergyProfile {
@@ -309,11 +461,12 @@ impl AudioEnergyProfile {
         let p75_idx = (active.len().saturating_sub(1) * 3) / 4;
         let baseline_rms = active.get(p75_idx).copied().unwrap_or(0.05).max(1e-4);
         let silence_floor = (baseline_rms * 0.14).max(1e-4);
-        Some(Self { bins, baseline_rms, silence_floor, origin_ms })
+        Some(Self { bins, baseline_rms, silence_floor, origin_ms, yamnet_bins: Vec::new() })
     }
 
-    /// Compute the 100 ms RMS energy envelope in 10-second streaming chunks directly from
-    /// `plan.tracks`, avoiding any full-duration `Vec<f32>` allocation on 12-hour VODs.
+    /// Compute the 100 ms RMS energy envelope + optional 1-second YAMNet AudioSet event scores
+    /// in 10-second streaming chunks directly from `plan.tracks`, avoiding any full-duration
+    /// `Vec<f32>` allocation on 12-hour VODs.
     fn from_plan_streaming(
         plan: &subtitles::AudioExtractPlan,
         project: &Project,
@@ -321,6 +474,7 @@ impl AudioEnergyProfile {
         prog: &Progress,
         origin_ms: u64,
         progress_pct_cap: f64,
+        yamnet_model: Option<&std::path::Path>,
     ) -> std::result::Result<Option<Self>, String> {
         let sr = VIRAL_SAMPLE_RATE;
         let s0 = plan.range_start.to_units_floor(i64::from(sr));
@@ -335,6 +489,7 @@ impl AudioEnergyProfile {
         let chunk_samples = (VIRAL_CHUNK_SAMPLES / hop).max(1) * hop;
         let mut scratch = vec![0.0_f32; chunk_samples.min(total_samples)];
         let mut bins = Vec::with_capacity(n_bins);
+        let mut yamnet_bins: Vec<(f64, &'static str)> = Vec::new();
         let mut active = Vec::new();
         let mut offset = 0usize;
 
@@ -368,6 +523,15 @@ impl AudioEnergyProfile {
                     active.push(rms);
                 }
             }
+            if let Some(ym_path) = yamnet_model {
+                for sec_win in chunk_slice.chunks(sr as usize) {
+                    if let Some(sc) = crate::ai_models::infer_yamnet_window_onnx(ym_path, sec_win) {
+                        yamnet_bins.push((f64::from(sc.peak_event_score), sc.top_label));
+                    } else {
+                        yamnet_bins.push((0.0, ""));
+                    }
+                }
+            }
             offset += take;
             let pct = (offset as f64 / total_samples as f64) * progress_pct_cap;
             prog.done.store(pct.round() as u64, Ordering::Relaxed);
@@ -380,7 +544,30 @@ impl AudioEnergyProfile {
         let p75_idx = (active.len().saturating_sub(1) * 3) / 4;
         let baseline_rms = active.get(p75_idx).copied().unwrap_or(0.05).max(1e-4);
         let silence_floor = (baseline_rms * 0.14).max(1e-4);
-        Ok(Some(Self { bins, baseline_rms, silence_floor, origin_ms }))
+        Ok(Some(Self { bins, baseline_rms, silence_floor, origin_ms, yamnet_bins }))
+    }
+
+    /// Return `(peak_yamnet_event_0_1, top_event_label)` inside `[start_ms..end_ms)`.
+    fn window_yamnet(&self, start_ms: u64, end_ms: u64) -> (f64, Option<&'static str>) {
+        if self.yamnet_bins.is_empty() || end_ms <= self.origin_ms {
+            return (0.0, None);
+        }
+        let i0 = ((start_ms.saturating_sub(self.origin_ms) / 1000) as usize).min(self.yamnet_bins.len());
+        let i1 = (end_ms.saturating_sub(self.origin_ms).div_ceil(1000) as usize).min(self.yamnet_bins.len());
+        if i1 <= i0 {
+            return (0.0, None);
+        }
+        let mut best_score = 0.0_f64;
+        let mut best_label: Option<&'static str> = None;
+        for &(sc, lbl) in &self.yamnet_bins[i0..i1] {
+            if sc > best_score {
+                best_score = sc;
+                if !lbl.is_empty() {
+                    best_label = Some(lbl);
+                }
+            }
+        }
+        (best_score.clamp(0.0, 1.0), best_label)
     }
 
     fn bin_slice(&self, start_ms: u64, end_ms: u64) -> &[f64] {
@@ -649,7 +836,15 @@ struct ScoredCandidate {
     score_u8: u8,
 }
 
-fn score_window(cues: &[InputCue], info: &[CueInfo], i: usize, j: usize, ideal_ms: u64, audio: Option<&AudioEnergyProfile>) -> ScoredCandidate {
+fn score_window(
+    cues: &[InputCue],
+    info: &[CueInfo],
+    i: usize,
+    j: usize,
+    ideal_ms: u64,
+    audio: Option<&AudioEnergyProfile>,
+    visual: Option<&VisualActionProfile>,
+) -> ScoredCandidate {
     let start_ms = cues[i].start_ms;
     let end_ms = cues[j].end_ms.max(start_ms + 1);
     let dur_ms = (end_ms - start_ms).max(1);
@@ -669,59 +864,64 @@ fn score_window(cues: &[InputCue], info: &[CueInfo], i: usize, j: usize, ideal_m
     }
     let gap_ratio = (long_gap_ms as f64 / dur_ms as f64).clamp(0.0, 1.0);
 
-    let (hook_audio, dynamics, active_audio_ratio) = audio.map_or((None, 0.5, 0.85), |p| {
+    let (hook_audio, dynamics, active_audio_ratio, yamnet_score) = audio.map_or((None, 0.5, 0.85, 0.0), |p| {
         let (h, d, a) = p.window_metrics(start_ms, end_ms);
-        (Some(h), d, a)
+        let (ym, _) = p.window_yamnet(start_ms, end_ms);
+        (Some(h), d, a, ym)
     });
+    let visual_motion = visual.map_or(0.0, |v| v.window_score(start_ms, end_ms));
 
-    // 1. Hook strength (0..=36)
-    let hook_pts = score_hook(cues, i, j, hook_audio);
+    // 1. Hook strength & Whisper excitement keywords (0..=32)
+    let hook_pts = (score_hook(cues, i, j, hook_audio) * (32.0 / 36.0)).clamp(0.0, 32.0);
 
-    // 2. Speech pacing & density + low dead-air (0..=28)
+    // 2. Speech pacing & density + low dead-air (0..=24)
     let wps_pts = if wps <= 0.1 {
         0.0
     } else if wps < 2.2 {
-        (wps / 2.2) * 14.0
+        (wps / 2.2) * 12.0
     } else if wps <= 4.3 {
-        14.0
+        12.0
     } else {
-        (14.0 - (wps - 4.3) * 2.5).max(5.0)
+        (12.0 - (wps - 4.3) * 2.2).max(4.0)
     };
     let max_gap_penalty = if max_gap_ms > 2_000 {
-        6.0
+        5.5
     } else if max_gap_ms > 1_200 {
-        2.5
+        2.0
     } else {
         0.0
     };
-    let flow_pts = ((1.0 - gap_ratio) * 8.0 + active_audio_ratio * 6.0 - max_gap_penalty).clamp(0.0, 14.0);
-    let pacing_pts = (wps_pts + flow_pts).clamp(0.0, 28.0);
+    let flow_pts = ((1.0 - gap_ratio) * 7.0 + active_audio_ratio * 5.0 - max_gap_penalty).clamp(0.0, 12.0);
+    let pacing_pts = (wps_pts + flow_pts).clamp(0.0, 24.0);
 
-    // 3. Audio energy & vocal dynamics (0..=14)
-    let energy_pts = (dynamics * 14.0).clamp(0.0, 14.0);
+    // 3. Audio energy dB spikes + YAMNet AudioSet events (0..=20)
+    let energy_pts = (dynamics * 12.0 + yamnet_score * 8.0).clamp(0.0, 20.0);
 
-    // 4. Clean sentence boundaries & target duration fit (0..=22)
+    // 4. Visual scene/motion intensity (0..=10)
+    let visual_pts = (visual_motion * 10.0).clamp(0.0, 10.0);
+
+    // 5. Clean sentence boundaries & target duration fit (0..=14)
     let start_clean = if info[i].starts_sentence {
-        7.0
+        4.5
     } else if info[i].starts_clause {
-        3.5
+        2.2
     } else {
         0.0
     };
     let end_clean = if info[j].ends_sentence {
-        7.0
+        4.5
     } else if info[j].ends_clause {
-        3.5
+        2.2
     } else {
         0.0
     };
     let boundary_rank = u8::from(info[i].starts_sentence) + u8::from(info[j].ends_sentence);
     let ideal_f = ideal_ms.max(1_000) as f64;
     let rel_err = ((dur_ms as f64 - ideal_f).abs() / ideal_f).clamp(0.0, 1.0);
-    let dur_fit = (1.0 - rel_err * 0.85) * 8.0;
-    let bound_pts = (start_clean + end_clean + dur_fit).clamp(0.0, 22.0);
+    let dur_fit = (1.0 - rel_err * 0.85) * 5.0;
+    let bound_pts = (start_clean + end_clean + dur_fit).clamp(0.0, 14.0);
 
-    let total = (hook_pts + pacing_pts + energy_pts + bound_pts).clamp(0.0, 100.0);
+    let total = (hook_pts + pacing_pts + energy_pts + visual_pts + bound_pts).clamp(0.0, 100.0);
     ScoredCandidate {
         start_idx: i,
         end_idx: j,
@@ -743,7 +943,15 @@ fn overlap_ratio(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> f64 {
     (ov_end - ov_start) as f64 / min_len as f64
 }
 
-fn gather_candidates(cues: &[InputCue], info: &[CueInfo], min_ms: u64, max_ms: u64, ideal_ms: u64, audio: Option<&AudioEnergyProfile>) -> Vec<ScoredCandidate> {
+fn gather_candidates(
+    cues: &[InputCue],
+    info: &[CueInfo],
+    min_ms: u64,
+    max_ms: u64,
+    ideal_ms: u64,
+    audio: Option<&AudioEnergyProfile>,
+    visual: Option<&VisualActionProfile>,
+) -> Vec<ScoredCandidate> {
     let n = cues.len();
     let mut sentence_bounded = Vec::new();
     let mut clause_bounded = Vec::new();
@@ -760,11 +968,11 @@ fn gather_candidates(cues: &[InputCue], info: &[CueInfo], min_ms: u64, max_ms: u
                 continue;
             }
             if info[i].starts_sentence && info[j].ends_sentence {
-                sentence_bounded.push(score_window(cues, info, i, j, ideal_ms, audio));
+                sentence_bounded.push(score_window(cues, info, i, j, ideal_ms, audio, visual));
             } else if info[i].starts_clause && info[j].ends_clause {
-                clause_bounded.push(score_window(cues, info, i, j, ideal_ms, audio));
+                clause_bounded.push(score_window(cues, info, i, j, ideal_ms, audio, visual));
             } else if sentence_bounded.is_empty() && clause_bounded.is_empty() {
-                any_bounded.push(score_window(cues, info, i, j, ideal_ms, audio));
+                any_bounded.push(score_window(cues, info, i, j, ideal_ms, audio, visual));
             }
         }
     }
@@ -789,10 +997,27 @@ pub struct ScoreContext {
 /// Score sorted subtitle cues paired with optional mono PCM audio peaks into top ranked [`ViralClip`]s.
 pub fn score_viral_clips(cues: &[InputCue], mono_pcm: &[f32], sample_rate: u32, ctx: ScoreContext) -> ViralClipAnalysis {
     let audio = AudioEnergyProfile::from_mono(mono_pcm, sample_rate, ctx.audio_origin_ms);
-    score_viral_clips_with_profile(cues, audio.as_ref(), ctx)
+    score_viral_clips_with_profiles(cues, audio.as_ref(), None, ctx)
 }
 
-fn score_viral_clips_with_profile(cues: &[InputCue], audio: Option<&AudioEnergyProfile>, ctx: ScoreContext) -> ViralClipAnalysis {
+/// Score sorted subtitle cues with both mono PCM audio peaks and a 1-second [`VisualActionProfile`].
+pub fn score_viral_clips_multimodal(
+    cues: &[InputCue],
+    mono_pcm: &[f32],
+    sample_rate: u32,
+    visual: Option<&VisualActionProfile>,
+    ctx: ScoreContext,
+) -> ViralClipAnalysis {
+    let audio = AudioEnergyProfile::from_mono(mono_pcm, sample_rate, ctx.audio_origin_ms);
+    score_viral_clips_with_profiles(cues, audio.as_ref(), visual, ctx)
+}
+
+fn score_viral_clips_with_profiles(
+    cues: &[InputCue],
+    audio: Option<&AudioEnergyProfile>,
+    visual: Option<&VisualActionProfile>,
+    ctx: ScoreContext,
+) -> ViralClipAnalysis {
     let valid_cues: Vec<InputCue> = cues.iter().filter(|c| !c.text.trim().is_empty() && c.end > c.start && c.end_ms > c.start_ms).cloned().collect();
     if valid_cues.is_empty() {
         return ViralClipAnalysis { clips: Vec::new(), total_cues: 0, analyzed_duration_ms: 0 };
@@ -805,17 +1030,21 @@ fn score_viral_clips_with_profile(cues: &[InputCue], audio: Option<&AudioEnergyP
     let (min_ms, max_ms, ideal_ms) = ctx.preset.bounds_ms();
 
     let mut candidates = if span_ms >= min_ms {
-        let strict = gather_candidates(&valid_cues, &info, min_ms, max_ms, ideal_ms, audio);
-        if strict.is_empty() { gather_candidates(&valid_cues, &info, (min_ms * 65) / 100, (max_ms * 125) / 100, ideal_ms, audio) } else { strict }
+        let strict = gather_candidates(&valid_cues, &info, min_ms, max_ms, ideal_ms, audio, visual);
+        if strict.is_empty() {
+            gather_candidates(&valid_cues, &info, (min_ms * 65) / 100, (max_ms * 125) / 100, ideal_ms, audio, visual)
+        } else {
+            strict
+        }
     } else if span_ms >= 3_000 {
         let eff_min = ((span_ms * 45) / 100).max(3_000).min(span_ms);
-        gather_candidates(&valid_cues, &info, eff_min, max_ms.max(span_ms), ideal_ms.min(span_ms), audio)
+        gather_candidates(&valid_cues, &info, eff_min, max_ms.max(span_ms), ideal_ms.min(span_ms), audio, visual)
     } else {
-        vec![score_window(&valid_cues, &info, 0, valid_cues.len() - 1, ideal_ms, audio)]
+        vec![score_window(&valid_cues, &info, 0, valid_cues.len() - 1, ideal_ms, audio, visual)]
     };
 
     if candidates.is_empty() {
-        candidates.push(score_window(&valid_cues, &info, 0, valid_cues.len() - 1, ideal_ms, audio));
+        candidates.push(score_window(&valid_cues, &info, 0, valid_cues.len() - 1, ideal_ms, audio, visual));
     }
 
     candidates.sort_by(|a, b| {
@@ -960,6 +1189,27 @@ fn find_viral_clips_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         (build_audio_plan("ai.findViralClips", s, seq, seq_id, p).ok(), None)
     };
 
+    let primary_video = seq.video_tracks.iter().filter(|t| !t.locked).find_map(|tr| {
+        tr.items.first().map(|it| {
+            let file_path = s.project.item(it.item).and_then(|pi| {
+                if let ItemKind::Media(mc) = &pi.kind
+                    && let MediaRef::File { path } = &mc.media
+                {
+                    s.media.follow(path).ok().map(PathBuf::from)
+                } else {
+                    None
+                }
+            });
+            PrimaryVideoHint {
+                item_id: it.item,
+                file_path,
+                source_in_sec: it.source_in.seconds(),
+                duration_sec: seq.duration().seconds().max(it.duration.seconds()),
+                origin_ms: tick_to_ms(it.start),
+            }
+        })
+    });
+
     let id = next_job_id(s);
     let prog = Arc::new(Progress::default());
     prog.total.store(100, Ordering::Relaxed);
@@ -983,6 +1233,7 @@ fn find_viral_clips_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 
     let project = s.project.clone();
     let provider = s.media.provider(project.clone(), s.services.clone()).own_sources();
+    let ollama_url = str_p(p, "ollamaUrl").unwrap_or("").to_string();
     let wait = bool_p(p, "wait").unwrap_or(false);
     let will_transcribe = whisper_cfg.is_some();
 
@@ -993,6 +1244,8 @@ fn find_viral_clips_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             existing_cues,
             audio_plan,
             whisper_cfg,
+            primary_video,
+            ollama_url,
             preset,
             seq_rate,
             drop_frame,
@@ -1041,11 +1294,21 @@ fn find_viral_clips_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+struct PrimaryVideoHint {
+    item_id: ItemId,
+    file_path: Option<PathBuf>,
+    source_in_sec: f64,
+    duration_sec: f64,
+    origin_ms: u64,
+}
+
 struct ViralJobWorkerInput {
     id: u64,
     existing_cues: Vec<InputCue>,
     audio_plan: Option<subtitles::AudioExtractPlan>,
     whisper_cfg: Option<ResolvedWhisperConfig>,
+    primary_video: Option<PrimaryVideoHint>,
+    ollama_url: String,
     preset: ViralDurationPreset,
     seq_rate: FrameRate,
     drop_frame: bool,
@@ -1055,20 +1318,176 @@ struct ViralJobWorkerInput {
     gen_slot: Arc<Mutex<Option<GeneratedSubtitlesPayload>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn try_polish_titles_with_ollama(endpoint: &str, clips: &mut [ViralClip], cues: &[InputCue], audio: Option<&AudioEnergyProfile>) {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if clips.is_empty()
+        || trimmed.is_empty()
+        || !(trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://localhost") || trimmed.starts_with("http://[::1]"))
+    {
+        return;
+    }
+    let rows: Vec<Value> = clips
+        .iter()
+        .map(|cl| {
+            let excerpt: String = cues
+                .iter()
+                .filter(|c| c.end_ms >= cl.start_ms && c.start_ms <= cl.end_ms)
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect();
+            let event = audio.and_then(|a| a.window_yamnet(cl.start_ms, cl.end_ms).1).unwrap_or("");
+            json!({
+                "rank": cl.rank,
+                "start": cl.start_timecode,
+                "end": cl.end_timecode,
+                "audioEvent": event,
+                "transcript": excerpt,
+            })
+        })
+        .collect();
+    let prompt = format!(
+        "Write a punchy 3-7 word viral short title/hook for each detected clip in order. Do NOT change timestamps. Return ONLY JSON {{\"titles\": [\"...\"]}}: {}",
+        serde_json::to_string(&rows).unwrap_or_default()
+    );
+    let url = format!("{trimmed}/api/generate");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(false)
+        .timeout_connect(Some(Duration::from_millis(1_500)))
+        .timeout_recv_response(Some(Duration::from_secs(6)))
+        .user_agent("Orpheus/1.0")
+        .build()
+        .new_agent();
+    let body = json!({ "model": "llama3.2", "prompt": prompt, "stream": false, "format": "json" });
+    let body_bytes = serde_json::to_vec(&body).unwrap_or_default();
+    let Ok(resp) = agent.post(&url).header("Content-Type", "application/json").send(&body_bytes) else {
+        return;
+    };
+    let mut text = String::new();
+    if resp.into_body().into_reader().take(32_768).read_to_string(&mut text).is_err() {
+        return;
+    }
+    if let Ok(outer) = serde_json::from_str::<Value>(&text)
+        && let Some(inner) = outer.get("response").and_then(Value::as_str)
+        && let Ok(parsed) = serde_json::from_str::<Value>(inner)
+        && let Some(titles) = parsed.get("titles").and_then(Value::as_array)
+    {
+        for (cl, t) in clips.iter_mut().zip(titles.iter()) {
+            if let Some(s) = t.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                cl.title = s.chars().take(64).collect();
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn try_polish_titles_with_ollama(_endpoint: &str, _clips: &mut [ViralClip], _cues: &[InputCue], _audio: Option<&AudioEnergyProfile>) {}
+
+/// Discover non-overlapping 15–60s highlight windows directly from audio-event + visual-motion peaks
+/// when speech cues are absent (e.g. silent clutch plays or explosions).
+fn discover_av_peak_clips(audio: Option<&AudioEnergyProfile>, visual: Option<&VisualActionProfile>, ctx: ScoreContext) -> ViralClipAnalysis {
+    let n_secs = audio
+        .map(|a| a.bins.len() / (1000 / ENERGY_HOP_MS as usize))
+        .unwrap_or(0)
+        .max(visual.map_or(0, |v| v.bins_1s.len()));
+    let (min_ms, max_ms, ideal_ms) = ctx.preset.bounds_ms();
+    let win_sec = ((ideal_ms / 1000) as usize).clamp((min_ms / 1000).max(15) as usize, (max_ms / 1000).min(60) as usize);
+    if n_secs < 5 {
+        return ViralClipAnalysis { clips: Vec::new(), total_cues: 0, analyzed_duration_ms: 0 };
+    }
+    let eff_win = win_sec.min(n_secs).max(5);
+    let mut scored: Vec<(u64, u64, f64, &'static str)> = Vec::new();
+    let step = (eff_win / 3).max(2);
+    let mut s = 0usize;
+    while s + eff_win <= n_secs {
+        let start_ms = ctx.audio_origin_ms + (s as u64) * 1000;
+        let end_ms = start_ms + (eff_win as u64) * 1000;
+        let (a_dyn, ym_sc, ym_lbl) = audio.map_or((0.0, 0.0, None), |a| {
+            let (_, d, _) = a.window_metrics(start_ms, end_ms);
+            let (y, l) = a.window_yamnet(start_ms, end_ms);
+            (d, y, l)
+        });
+        let v_sc = visual.map_or(0.0, |v| v.window_score(start_ms, end_ms));
+        let total = (a_dyn * 40.0 + ym_sc * 35.0 + v_sc * 25.0).clamp(0.0, 100.0);
+        if total >= 15.0 {
+            scored.push((start_ms, end_ms, total, ym_lbl.unwrap_or("Action Highlight")));
+        }
+        s += step;
+    }
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut clips = Vec::new();
+    for (st_ms, en_ms, sc, lbl) in scored {
+        if clips.len() >= MAX_VIRAL_CLIPS {
+            break;
+        }
+        if clips.iter().any(|c: &ViralClip| overlap_ratio(c.start_ms, c.end_ms, st_ms, en_ms) > 0.20) {
+            continue;
+        }
+        let start = Tick::from_units(st_ms as i64, 1000);
+        let end = Tick::from_units(en_ms as i64, 1000);
+        clips.push(ViralClip {
+            rank: clips.len() + 1,
+            score: sc.round().clamp(0.0, 100.0) as u8,
+            start,
+            end,
+            start_ms: st_ms,
+            end_ms: en_ms,
+            duration_ms: en_ms.saturating_sub(st_ms),
+            start_timecode: format_time(start, ctx.rate, ctx.drop_frame, TimeDisplay::Timecode, 48_000),
+            end_timecode: format_time(end, ctx.rate, ctx.drop_frame, TimeDisplay::Timecode, 48_000),
+            title: format!("{lbl} Highlight"),
+            cue_count: 0,
+        });
+    }
+    ViralClipAnalysis { clips, total_cues: 0, analyzed_duration_ms: (n_secs as u64) * 1000 }
+}
+
 fn run_viral_job(inp: ViralJobWorkerInput) -> std::result::Result<ViralClipAnalysis, String> {
     let mut energy_profile: Option<AudioEnergyProfile> = None;
     let mut origin_ms = 0_u64;
 
+    // 1. Load YAMNet ONNX if explicitly downloaded into `<data_dir>/models/` (never auto-download silently).
+    let yamnet_path = crate::ai_models::detect_model(crate::ai_models::AiModelKind::Yamnet, None);
+
     if let Some(plan) = inp.audio_plan.as_ref() {
-        let cap = if inp.whisper_cfg.is_some() { 20.0 } else { 65.0 };
+        let cap = if inp.whisper_cfg.is_some() { 20.0 } else { 50.0 };
         origin_ms = tick_to_ms(plan.range_start);
-        energy_profile = AudioEnergyProfile::from_plan_streaming(plan, &inp.project, &inp.provider, &inp.prog, origin_ms, cap)?;
+        energy_profile = AudioEnergyProfile::from_plan_streaming(
+            plan,
+            &inp.project,
+            &inp.provider,
+            &inp.prog,
+            origin_ms,
+            cap,
+            yamnet_path.as_deref(),
+        )?;
     }
 
     if inp.prog.cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
 
+    // 2. Visual Action / Scene Dynamics profile (FFmpeg scdet preferred, pure-Rust luma diff fallback).
+    *lock(&inp.prog.status) = "Analyzing visual motion & scene dynamics…".into();
+    let visual_profile: Option<VisualActionProfile> = inp.primary_video.as_ref().and_then(|vh| {
+        if let Some(ref p) = vh.file_path
+            && let Some(mut vp) = probe_visual_action_ffmpeg(&p.to_string_lossy(), vh.source_in_sec, vh.duration_sec)
+        {
+            vp.origin_ms = vh.origin_ms;
+            return Some(vp);
+        }
+        let src = filmcraft_render::SourceProvider::source(&inp.provider, vh.item_id)?;
+        probe_visual_action_from_source(&*src, vh.source_in_sec, vh.duration_sec, vh.origin_ms, &inp.prog)
+    });
+
+    if inp.prog.cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+
+    // 3. Whisper transcript cues (reuse existing or run chunked Whisper transcription).
     let cues = if let Some(cfg) = inp.whisper_cfg {
         let Some(plan) = inp.audio_plan.as_ref() else {
             return Err("no enabled audio clips found on unlocked tracks".into());
@@ -1088,13 +1507,17 @@ fn run_viral_job(inp: ViralJobWorkerInput) -> std::result::Result<ViralClipAnaly
         return Err("Cancelled".into());
     }
 
-    *lock(&inp.prog.status) = "Scoring viral highlights…".into();
+    *lock(&inp.prog.status) = "Scoring multi-modal viral highlights…".into();
     inp.prog.done.store(85, Ordering::Relaxed);
-    let analyzed = score_viral_clips_with_profile(
-        &cues,
-        energy_profile.as_ref(),
-        ScoreContext { preset: inp.preset, audio_origin_ms: origin_ms, rate: inp.seq_rate, drop_frame: inp.drop_frame },
-    );
+    let score_ctx = ScoreContext { preset: inp.preset, audio_origin_ms: origin_ms, rate: inp.seq_rate, drop_frame: inp.drop_frame };
+    let mut analyzed = if cues.is_empty() {
+        discover_av_peak_clips(energy_profile.as_ref(), visual_profile.as_ref(), score_ctx)
+    } else {
+        score_viral_clips_with_profiles(&cues, energy_profile.as_ref(), visual_profile.as_ref(), score_ctx)
+    };
+    if !inp.ollama_url.trim().is_empty() && !analyzed.clips.is_empty() {
+        try_polish_titles_with_ollama(&inp.ollama_url, &mut analyzed.clips, &cues, energy_profile.as_ref());
+    }
     inp.prog.done.store(100, Ordering::Relaxed);
     Ok(analyzed)
 }
@@ -1332,7 +1755,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Find Viral Clips",
             menu: &["Sequence"],
             shortcut: None,
-            params: r#"{"preset":"15-30s|30-60s|60-90s"?,"autoTranscribe":bool?,"force":bool?,"language":"bg|auto|en|es|de|ru"?,"model":"large-v3-turbo|base"?,"mode":"sentences|reels"?,"compute":"gpu|cpu|auto"?,"wait":bool?}"#,
+            params: r#"{"preset":"15-30s|30-60s|60-90s"?,"autoTranscribe":bool?,"force":bool?,"language":"bg|auto|en|es|de|ru"?,"model":"large-v3-turbo|base"?,"mode":"sentences|reels"?,"compute":"gpu|cpu|auto"?,"ollamaUrl":str?,"wait":bool?}"#,
             enabled: has_seq,
             run: find_viral_clips_cmd,
             journal: true,
@@ -1602,5 +2025,13 @@ mod tests {
         poll(&mut s);
         assert!(s.viral_jobs.is_empty());
         assert!(s.viral_clips_cache.is_empty());
+    }
+
+    #[test]
+    fn parses_ffmpeg_scdet_and_boosts_visual_action_highlights() {
+        let stderr = "frame:1 pts_time:10.5\nlavfi.scd.score=2.5\nframe:2 pts_time:25.0\nlavfi.scd.score=36.0\n";
+        let vp = parse_ffmpeg_scdet_output(stderr, 40.0);
+        assert!(vp.window_score(20_000, 30_000) > 0.5);
+        assert!(vp.window_score(5_000, 15_000) < 0.15);
     }
 }

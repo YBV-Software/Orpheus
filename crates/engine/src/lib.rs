@@ -72,6 +72,7 @@ pub mod trim;
 pub mod updater;
 pub mod viral_clips;
 pub mod vod_chapters;
+pub mod vod_game_catalog;
 pub mod voiceover;
 
 use std::sync::Arc;
@@ -657,6 +658,8 @@ pub struct Session {
     pub all_in_one_jobs: Vec<all_in_one::PendingAllInOneJob>,
     /// Stream VOD Chapterizer background jobs applied on completion.
     pub vod_chapters_jobs: Vec<vod_chapters::PendingVodChapterJob>,
+    /// Most recent detected VOD chapters with their raw CLIP cluster centroids for review & visual prototype saving.
+    pub last_vod_chapters: Vec<vod_chapters::VodDetectedCluster>,
     /// Auto-Cut Silence background jobs applied on completion.
     pub silence_jobs: Vec<silence::PendingSilenceJob>,
     /// Most recent Orpheus All-In-One execution report.
@@ -787,6 +790,7 @@ impl Session {
             all_in_one_jobs: Vec::new(),
             all_in_one_report: None,
             vod_chapters_jobs: Vec::new(),
+            last_vod_chapters: Vec::new(),
             silence_jobs: Vec::new(),
             presets: Default::default(),
             export_presets: Default::default(),
