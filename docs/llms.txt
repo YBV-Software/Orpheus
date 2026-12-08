@@ -4,14 +4,15 @@
 
 ## Overview
 
-- **Product:** Orpheus (v1.0.14)
+- **Product:** Orpheus (v2.0.0)
 - **Publisher:** YBV Software ([https://ybv-software.github.io/](https://ybv-software.github.io/))
 - **Technology:** Native Windows desktop application built in Rust
 - **Pricing:** Free ($0 USD) — no subscriptions, no Pro paywall, no watermarks
-- **Privacy & Offline Use:** Zero cloud uploads, zero accounts, zero telemetry. Core editing works offline immediately; local AI transcription works offline after a one-time local Whisper speech-model download.
+- **Privacy & Offline Use:** Zero cloud uploads, zero accounts, zero telemetry. Core editing works offline immediately; local AI tools (AI Video Studio and Whisper subtitles) run locally on your machine after optional one-time model downloads.
 
 ## Key Capabilities
 
+- **AI Video Studio (Local Wan 2.2 TI2V-5B + LoRAs):** Generate and animate videos locally from text prompts or images with built-in LoRA skills (Fast turbo distillation, Camera Motion presets, and Cinematic/Anime/Horror/Sci-Fi/Product styles), hardware readiness detection, and render-time estimation.
 - **Auto-Cut Silence:** One-click automatic pause detection and removal with adjustable sensitivity, minimum pause length, and breathing-room padding.
 - **Offline Auto Subtitles (Local Whisper AI):** Local speech-to-text caption generation on GPU or CPU with zero minute caps or cloud uploads, supporting Bold Pop-In, Reels, and Standard caption styles as well as UTF-8 `.srt` export.
 - **Smart 9:16 Vertical Framing (Creator Mode):** Fast widescreen-to-vertical reframing for YouTube Shorts, Instagram Reels, and TikTok.
@@ -22,17 +23,16 @@
 
 - **Operating System:** Windows 10 or Windows 11 (64-bit)
 - **Processor:** Modern 4-core Intel or AMD CPU
-- **Memory:** 8 GB RAM (16 GB recommended for 4K video)
-- **Graphics:** Vulkan or DirectX 12 compatible GPU for hardware acceleration and GPU subtitles (CPU fallback included)
-- **Installer Size:** 39.05 MB (`Orpheus-v1.0.14-Setup.exe`, 40,946,089 bytes)
-- **Installer SHA-256:** `599b6b0d552059712719bad319d8827d63f6b5524b30f8d3e65bb58e814aa8b4`
-- **Internet Connection:** Not required after optional one-time local speech-model download
+- **Memory:** 8 GB RAM (16 GB recommended for 4K video and local AI video generation)
+- **Graphics:** Vulkan or DirectX 12 compatible GPU for hardware acceleration, AI Video Studio (DirectML), and GPU subtitles (CPU fallback included)
+- **Installer:** `Orpheus-v2.0.0-Setup.exe` (Windows x64)
+- **Internet Connection:** Not required after optional one-time local AI model downloads
 
 ## Official Links
 
 - **Live Documentation & Product Site:** https://ybv-software.github.io/Orpheus/
 - **GitHub Repository:** https://github.com/YBV-Software/Orpheus
-- **Latest Release (v1.0.14):** https://github.com/YBV-Software/Orpheus/releases/tag/v1.0.14
-- **Direct Windows Installer:** https://github.com/YBV-Software/Orpheus/releases/download/v1.0.14/Orpheus-v1.0.14-Setup.exe
+- **Latest Release (v2.0.0):** https://github.com/YBV-Software/Orpheus/releases/tag/v2.0.0
+- **Direct Windows Installer:** https://github.com/YBV-Software/Orpheus/releases/download/v2.0.0/Orpheus-v2.0.0-Setup.exe
 - **Issue Tracker:** https://github.com/YBV-Software/Orpheus/issues
 - **YBV Software Hub:** https://ybv-software.github.io/
