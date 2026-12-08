@@ -12,19 +12,19 @@
 
 ## Key Capabilities
 
-- **AI Video Studio (Local Wan 2.2 TI2V-5B + LoRAs):** Generate and animate videos locally from text prompts or images with built-in LoRA skills (Fast turbo distillation, Camera Motion presets, and Cinematic/Anime/Horror/Sci-Fi/Product styles), hardware readiness detection, and render-time estimation.
-- **Auto-Cut Silence:** One-click automatic pause detection and removal with adjustable sensitivity, minimum pause length, and breathing-room padding.
-- **Offline Auto Subtitles (Local Whisper AI):** Local speech-to-text caption generation on GPU or CPU with zero minute caps or cloud uploads, supporting Bold Pop-In, Reels, and Standard caption styles as well as UTF-8 `.srt` export.
-- **Smart 9:16 Vertical Framing (Creator Mode):** Fast widescreen-to-vertical reframing for YouTube Shorts, Instagram Reels, and TikTok.
-- **Multi-Track Editing & Color Grading (Studio Mode):** Unlimited-length multi-track video and audio timeline with live color grading, transitions, visual effects, and hardware-accelerated playback.
+- **AI Video Studio (Local Wan 2.2 TI2V-5B + LoRAs):** 100% offline text-to-video (`Create from Text`) and image-to-video (`Animate Image` + Playhead Frame Capture) inside Orpheus with zero cloud fees or subscriptions. Includes Fast 6-step Turbo LoRA (~4x faster rendering), 6 visual style presets (Cinematic, Dark Doc, Cyber Neon, Eerie Mist, High Action, Subtle Motion), camera motion presets (Auto, Slow Push-In, Drone Orbit, FPV Fly-Through, Crash Zoom, Handheld, Static Tripod), Prompt Refiner with 1-click Quick Refine chips, and 1-click insertion onto the timeline.
+- **Smart Hardware Readiness & Render-Time Estimation:** Automatic GPU/VRAM detection (`Optimal`, `Compatible`, and `Limited` badges with clear tooltips) supporting NVIDIA CUDA and AMD/Intel DirectML GPUs (8 GB+ VRAM, 16 GB+ system RAM) and realistic live render-time estimates before generating.
+- **Audio & Text AI (Local Whisper, Auto-Cut, Viral Clips, Audio Enhance):** Offline Whisper speech-to-text captions on GPU or CPU with zero minute caps (Bold Pop-In, Reels, Standard styles + `.srt` export), 1-click Auto-Cut Silence, Viral Clips Finder, and local Audio Enhance.
+- **Video & Visuals AI (VOD Chapterizer, Auto Reframe, Smart Triggers, BG Removal):** Automated VOD game chapter segmentation (CLIP ViT-B/32 visual memory + HUD OCR + batch MP4 / NLE XML chapter export), smart 9:16 vertical reframing for Shorts/Reels/TikTok, Smart Triggers, and local Background Removal.
+- **Multi-Track Editing & Color Grading (Studio Mode):** Unlimited-length GPU-accelerated Rust timeline with live color grading, transitions, visual effects, and hardware-accelerated playback.
 - **Direct GPU-Accelerated Export:** Primary export to watermark-free MP4 (H.264 / HEVC) in 16:9 or 9:16 with burned-in or `.srt` subtitles, plus optional timeline export to Premiere Pro / DaVinci Resolve (`.xml`) and VEGAS Pro (`.edl`).
 
 ## System Requirements
 
 - **Operating System:** Windows 10 or Windows 11 (64-bit)
 - **Processor:** Modern 4-core Intel or AMD CPU
-- **Memory:** 8 GB RAM (16 GB recommended for 4K video and local AI video generation)
-- **Graphics:** Vulkan or DirectX 12 compatible GPU for hardware acceleration, AI Video Studio (DirectML), and GPU subtitles (CPU fallback included)
+- **Memory:** 8 GB RAM for core editing & Whisper subtitles (16 GB+ system RAM required for 4K and AI Video Studio)
+- **Graphics:** Vulkan or DirectX 12 compatible GPU for hardware acceleration and GPU subtitles (CPU fallback included); 8 GB+ VRAM (NVIDIA CUDA or AMD/Intel DirectML) recommended for local AI Video Studio (Wan 2.2 TI2V-5B)
 - **Installer:** `Orpheus-v2.0.0-Setup.exe` (Windows x64)
 - **Internet Connection:** Not required after optional one-time local AI model downloads
 

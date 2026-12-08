@@ -6,7 +6,7 @@
   <title>Orpheus — Free Video Editor Powered by Local AI (Windows)</title>
   <meta
     name="description"
-    content="Orpheus is a free, watermark-free Windows video editor for creators (long-form, podcasts, Shorts/Reels). Primary export is MP4 (H.264/HEVC) with burned-in or .srt subtitles; Premiere/Resolve .xml and VEGAS .edl are optional extras."
+    content="Orpheus v2.0.0 is a free, watermark-free Windows video editor built in Rust with a local AI Video Studio (Wan 2.2 TI2V-5B text/image-to-video + LoRAs), offline Whisper subtitles, automated VOD game chapters, and GPU MP4 export."
   >
   <meta name="theme-color" content="#050507">
   <link rel="canonical" href="https://ybv-software.github.io/Orpheus/">
@@ -19,7 +19,7 @@
   <meta property="og:title" content="Orpheus v2.0.0 — Professional Video Editor Powered by Local AI">
   <meta
     property="og:description"
-    content="Orpheus is a free, watermark-free Windows video editor for creators (long-form, podcasts, Shorts/Reels). Primary export is MP4 (H.264/HEVC) with burned-in or .srt subtitles; Premiere/Resolve .xml and VEGAS .edl are optional extras."
+    content="Orpheus v2.0.0 is a free, watermark-free Windows video editor built in Rust with a local AI Video Studio (Wan 2.2 TI2V-5B + LoRAs), offline Whisper subtitles, automated VOD game chapters, and GPU MP4 export."
   >
   <meta property="og:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg">
   <meta property="og:image:alt" content="Orpheus v2.0.0 Studio Mode showing multi-track timeline, local Auto Subtitles, and Auto-Cut Silence">
@@ -31,7 +31,7 @@
   <meta name="twitter:title" content="Orpheus v2.0.0 — Professional Video Editor Powered by Local AI">
   <meta
     name="twitter:description"
-    content="Orpheus is a free, watermark-free Windows video editor for creators (long-form, podcasts, Shorts/Reels). Works offline after a one-time local speech-model download."
+    content="Orpheus v2.0.0 is a free, watermark-free Windows video editor built in Rust with a local AI Video Studio (Wan 2.2 TI2V-5B + LoRAs), offline Whisper subtitles, and automated VOD game chapters."
   >
   <meta name="twitter:image" content="https://ybv-software.github.io/Orpheus/assets/orpheus-studio-mode.jpg">
   <meta name="twitter:image:alt" content="Orpheus v2.0.0 Studio Mode desktop workspace">
@@ -60,7 +60,7 @@
       "https://ybv-software.github.io/Orpheus/assets/orpheus-import.jpg",
       "https://ybv-software.github.io/Orpheus/assets/orpheus-home.jpg"
     ],
-    "description": "Orpheus is a free, watermark-free Windows video editor for creators (long-form, podcasts, Shorts/Reels). Primary export is MP4 (H.264/HEVC) with burned-in or .srt subtitles; Premiere/Resolve .xml and VEGAS .edl are optional extras.",
+    "description": "Orpheus v2.0.0 is a free, watermark-free Windows video editor built in Rust with a local AI Video Studio (Wan 2.2 TI2V-5B text/image-to-video + LoRA skills), offline Whisper subtitles, automated VOD game chapter segmentation, and GPU MP4 / .xml / .edl export.",
     "author": {
       "@type": "Organization",
       "name": "YBV Software",
@@ -269,8 +269,7 @@
             </h1>
 
             <p class="hero__subtitle">
-              Orpheus is a free, watermark-free Windows video editor for creators (long-form, podcasts, Shorts/Reels).
-              Primary export is MP4 (H.264/HEVC) with burned-in or <code>.srt</code> subtitles; Premiere/Resolve <code>.xml</code> and VEGAS <code>.edl</code> are optional extras.
+              Orpheus is a free, watermark-free Windows video editor built in Rust—featuring a 100% offline <strong>AI Video Studio (Wan 2.2 TI2V-5B)</strong> for text-to-video &amp; image animation, local Whisper subtitles, automated VOD game chaptering, and GPU MP4 (<code>.xml</code> / <code>.edl</code>) export.
             </p>
 
             <div class="hero__cta-wrap">
@@ -376,8 +375,8 @@
                     <h2 class="trust-spec__title">System Requirements</h2>
                     <ul class="trust-spec__list">
                       <li><strong>OS:</strong> Windows 10 or Windows 11 (64-bit)</li>
-                      <li><strong>PC:</strong> Modern 4-core CPU • 8 GB RAM (16 GB for 4K)</li>
-                      <li><strong>GPU:</strong> Vulkan or DX12 for GPU subtitles (CPU mode included)</li>
+                      <li><strong>PC:</strong> Modern 4-core CPU • 8 GB RAM (16 GB+ for 4K &amp; AI Video Studio)</li>
+                      <li><strong>GPU:</strong> Vulkan/DX12 for Whisper; 8 GB+ VRAM (CUDA / DirectML) for AI Video Studio</li>
                       <li><strong>Offline:</strong> Works offline after a one-time local speech-model download</li>
                     </ul>
                   </div>
@@ -572,34 +571,34 @@
 
         <div class="features-grid">
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--cyan">PACING</span>
-            <h3 class="feature-card__title">Auto-Cut Silence</h3>
+            <span class="feature-pill feature-pill--indigo">AI VIDEO STUDIO</span>
+            <h3 class="feature-card__title">Local Wan 2.2 TI2V-5B &amp; LoRAs</h3>
             <p class="feature-card__desc">
-              Detect and remove quiet pauses in one click with adjustable sensitivity, minimum pause length, and smooth breathing room padding.
+              Generate B-roll from text or animate timeline frames 100% offline with zero cloud fees. Includes 6-step Turbo LoRA (~4x faster), 6 style presets (Cinematic, Dark Doc, Cyber Neon, Eerie Mist, High Action, Subtle Motion), camera motion presets, Prompt Refiner, and 1-click timeline insertion.
             </p>
           </article>
 
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--indigo">LOCAL WHISPER AI</span>
-            <h3 class="feature-card__title">Offline Auto Subtitles</h3>
+            <span class="feature-pill feature-pill--cyan">HARDWARE READINESS</span>
+            <h3 class="feature-card__title">CUDA, DirectML &amp; Render ETA</h3>
             <p class="feature-card__desc">
-              Generate accurate captions right on your GPU or CPU with Bold Pop-In, Reels, and Standard styles—zero cloud uploads or minute caps.
+              Automatic GPU/VRAM detection (Optimal / Compatible / Limited badges with clear tooltips) across NVIDIA CUDA and AMD/Intel DirectML GPUs (8 GB+ VRAM, 16 GB+ RAM), plus realistic render-time estimates before generating.
             </p>
           </article>
 
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--cyan">CREATOR MODE</span>
-            <h3 class="feature-card__title">Smart 9:16 Vertical Framing</h3>
+            <span class="feature-pill feature-pill--indigo">AUDIO &amp; TEXT AI</span>
+            <h3 class="feature-card__title">Whisper Subtitles &amp; Auto-Cut</h3>
             <p class="feature-card__desc">
-              Turn widescreen footage into vertical clips for Shorts, Reels, and TikTok with instant framing, hooks, and AI prompt shortcuts.
+              Offline Whisper speech-to-text captions on GPU or CPU with zero minute caps, paired with 1-click Auto-Cut Silence, Viral Clips Finder, and local Audio Enhance.
             </p>
           </article>
 
           <article class="feature-card" data-spotlight>
-            <span class="feature-pill feature-pill--indigo">STUDIO MODE</span>
-            <h3 class="feature-card__title">Multi-Track &amp; Color Grading</h3>
+            <span class="feature-pill feature-pill--cyan">STUDIO &amp; VOD VISUALS</span>
+            <h3 class="feature-card__title">VOD Chapters, 9:16 &amp; Timeline</h3>
             <p class="feature-card__desc">
-              Edit unlimited-length multi-track timelines with live color grading, transitions, and responsive hardware-accelerated playback.
+              Unlimited-length Rust multi-track timeline with live color grading, automated VOD game chapter segmentation (batch MP4/XML export), Auto Reframe, Smart Triggers, and Background Removal.
             </p>
           </article>
         </div>
@@ -852,8 +851,17 @@
                   <td>Built-in</td>
                 </tr>
                 <tr>
+                  <th scope="row">Local AI Video Studio</th>
+                  <td class="compare-col-orpheus"><strong>Wan 2.2 TI2V-5B + LoRAs</strong> (100% offline, CUDA/DirectML)</td>
+                  <td>Cloud / Firefly credits</td>
+                  <td>Not built-in</td>
+                  <td>Not built-in</td>
+                  <td>Cloud-only; Pro credits</td>
+                  <td>Cloud-only / external</td>
+                </tr>
+                <tr>
                   <th scope="row">Local AI Engine</th>
-                  <td class="compare-col-orpheus"><strong>Hardware-accelerated whisper.cpp</strong> (GPU/CPU)</td>
+                  <td class="compare-col-orpheus"><strong>Wan 2.2 TI2V-5B + whisper.cpp + CLIP ViT-B/32</strong> (GPU/CPU)</td>
                   <td>Cloud / proprietary transcription</td>
                   <td>Subscription-gated cloud AI</td>
                   <td>Neural Engine locked to $295 Studio</td>
@@ -908,7 +916,20 @@
 
             <details class="faq-item">
               <summary class="faq-summary">
-                <span>What PC specs are needed for local Auto Subtitles?</span>
+                <span>What GPU and RAM are needed for the local AI Video Studio?</span>
+                <span class="faq-plus" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-body">
+                <p>
+                  AI Video Studio (Wan 2.2 TI2V-5B) supports NVIDIA CUDA and AMD/Intel DirectML GPUs with 8 GB+ VRAM and 16 GB+ system RAM.
+                  Orpheus automatically shows an <strong>Optimal</strong>, <strong>Compatible</strong>, or <strong>Limited</strong> readiness badge with live render-time estimates, and Fast 6-step Turbo LoRA speeds up generation by ~4x.
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary class="faq-summary">
+                <span>What PC specs are needed for local Auto Subtitles &amp; editing?</span>
                 <span class="faq-plus" aria-hidden="true">+</span>
               </summary>
               <div class="faq-body">
@@ -966,19 +987,19 @@
             <ul class="changelog-list">
               <li>
                 <span class="cl-tag cl-tag--indigo">AI VIDEO STUDIO</span>
-                <span>Local Wan 2.2 TI2V-5B video generation &amp; image animation with built-in LoRA skills, camera motion presets, and hardware readiness estimator.</span>
+                <span>Local Wan 2.2 TI2V-5B text-to-video &amp; image animation with 6-step Turbo LoRA (~4x faster), 6 visual styles, camera motion presets, Prompt Refiner, and 1-click timeline insertion.</span>
               </li>
               <li>
-                <span class="cl-tag cl-tag--cyan">TIMELINE</span>
-                <span>Fast native editing with unlimited timeline length for short clips, podcasts, tutorials, and long-form videos.</span>
+                <span class="cl-tag cl-tag--cyan">READINESS &amp; ETA</span>
+                <span>Automatic Optimal / Compatible / Limited GPU detection (NVIDIA CUDA &amp; AMD/Intel DirectML) with live render-time estimates before generating.</span>
               </li>
               <li>
-                <span class="cl-tag cl-tag--indigo">LOCAL AI</span>
-                <span>Offline Auto Subtitles with GPU / CPU selector and Bold Pop-In, Reels, and Standard caption styles.</span>
+                <span class="cl-tag cl-tag--indigo">VOD &amp; VISUAL AI</span>
+                <span>Automated VOD game chapter segmentation (CLIP ViT-B/32 + batch MP4/XML export), Auto Reframe, Smart Triggers, and Background Removal.</span>
               </li>
               <li>
-                <span class="cl-tag cl-tag--cyan">EXPORT</span>
-                <span>Fast GPU-accelerated MP4 rendering with burned-in or <code>.srt</code> subtitles, plus optional <code>.xml</code> and <code>.edl</code> export.</span>
+                <span class="cl-tag cl-tag--cyan">AUDIO &amp; EXPORT</span>
+                <span>Offline Whisper Auto Subtitles, Auto-Cut Silence, Viral Clips, Audio Enhance, and GPU MP4 / <code>.xml</code> / <code>.edl</code> export.</span>
               </li>
             </ul>
 
