@@ -4266,6 +4266,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::auto_reframe::commands());
     v.extend(crate::bg_removal::commands());
     v.extend(crate::all_in_one::commands());
+    v.extend(crate::ai_video_gen::commands());
     v.extend(crate::vod_chapters::commands());
     v.extend(crate::subtitles::commands());
     v.extend(crate::panels::commands());

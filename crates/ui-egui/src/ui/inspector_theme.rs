@@ -36,7 +36,6 @@ pub const CHECKBOX_SIZE: f32 = 16.0;
 pub const CHIP_H: f32 = 20.0;
 pub const HELP_ICON_SIZE: f32 = 16.0;
 pub const PROGRESS_BAR_H: f32 = 4.0;
-pub const RECIPE_CARD_H: f32 = 56.0;
 
 /// Corner radii.
 pub const RADIUS_CHECKBOX: u8 = 4;
@@ -71,6 +70,49 @@ pub const SUCCESS_TINT: Color32 = Color32::from_rgba_premultiplied(4, 25, 12, 32
 pub const WARNING: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
 pub const WARNING_TINT: Color32 = Color32::from_rgba_premultiplied(29, 19, 1, 30);
 pub const DANGER: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
+pub const DANGER_TINT: Color32 = Color32::from_rgba_premultiplied(36, 10, 10, 32);
+
+/// Rich AI Video Studio surfaces, deep midnight indigo/violet palette, and semantic status tokens.
+pub const STUDIO_CARD_BG: Color32 = Color32::from_rgb(0x18, 0x1A, 0x20);
+pub const STUDIO_ELEVATED_BG: Color32 = Color32::from_rgb(0x20, 0x23, 0x2B);
+
+/// Primary CTA royal-blue gradient & locked muted surface tokens.
+pub const CTA_BLUE_TOP: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
+pub const CTA_BLUE_BOT: Color32 = Color32::from_rgb(0x1D, 0x4E, 0xD8);
+pub const CTA_BLUE_HOVER: Color32 = Color32::from_rgb(0x3B, 0x82, 0xF6);
+pub const CTA_BLUE_PRESS: Color32 = Color32::from_rgb(0x1E, 0x40, 0xAF);
+pub const CTA_LOCKED_BG: Color32 = Color32::from_rgb(0x1E, 0x22, 0x2D);
+pub const CTA_LOCKED_FG: Color32 = Color32::from_rgb(0x64, 0x74, 0x8B);
+
+/// Deep midnight-blue to muted-violet interactive gradient system.
+pub const MIDNIGHT_LEFT: Color32 = Color32::from_rgb(0x1B, 0x23, 0x3A);
+pub const MIDNIGHT_RIGHT: Color32 = Color32::from_rgb(0x27, 0x1E, 0x3E);
+pub const MIDNIGHT_IDLE_LEFT: Color32 = Color32::from_rgb(0x1E, 0x26, 0x40);
+pub const MIDNIGHT_IDLE_RIGHT: Color32 = Color32::from_rgb(0x2A, 0x20, 0x44);
+pub const MIDNIGHT_BORDER: Color32 = Color32::from_rgb(0x4C, 0x3D, 0x75);
+pub const MIDNIGHT_BORDER_HOVER: Color32 = Color32::from_rgb(0x5B, 0x4B, 0x8A);
+pub const MIDNIGHT_GLOW: Color32 = Color32::from_rgb(0x7C, 0x6A, 0xE6);
+pub const MIDNIGHT_IDLE_TEXT: Color32 = Color32::from_rgb(0xDC, 0xE1, 0xF5);
+
+/// Cohesive slate-indigo / twilight-blue / muted-violet Quick Refine & progress tones.
+pub const STYLE_SLATE_BLUE: Color32 = Color32::from_rgb(0x5B, 0x76, 0xA8);
+pub const STYLE_MIDNIGHT_CYAN: Color32 = Color32::from_rgb(0x4F, 0x8E, 0xB3);
+pub const STYLE_DEEP_INDIGO: Color32 = Color32::from_rgb(0x6A, 0x6B, 0xD4);
+pub const STYLE_TWILIGHT_VIOLET: Color32 = Color32::from_rgb(0x7C, 0x6A, 0xE6);
+
+/// Expressive Style & Effects card dark base and per-style atmospheric accent tokens.
+pub const STYLE_CARD_BASE: Color32 = Color32::from_rgb(0x17, 0x19, 0x22);
+pub const STYLE_CRIMSON: Color32 = Color32::from_rgb(0xE1, 0x1D, 0x48);
+pub const STYLE_CYAN: Color32 = Color32::from_rgb(0x06, 0xB6, 0xD4);
+pub const STYLE_VIOLET: Color32 = Color32::from_rgb(0xA8, 0x55, 0xF7);
+pub const STYLE_ORANGE: Color32 = Color32::from_rgb(0xF9, 0x73, 0x16);
+pub const STYLE_SAPPHIRE: Color32 = Color32::from_rgb(0x63, 0x66, 0xF1);
+
+/// Semantic status colors (reserved for hardware readiness, Ready pill, Add to Timeline, and errors).
+pub const STYLE_AMBER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+pub const STYLE_EMERALD: Color32 = Color32::from_rgb(0x10, 0xB9, 0x81);
+pub const STYLE_EMERALD_DEEP: Color32 = Color32::from_rgb(0x05, 0x96, 0x69);
+pub const CORAL_RED: Color32 = Color32::from_rgb(0xF4, 0x3F, 0x5E);
 
 /// 4 typography styles only: Section title (13px semibold), Label (12px regular),
 /// Value (12px regular), Caption/hint (11px regular).
@@ -1023,105 +1065,470 @@ pub fn job_progress_bar(ui: &mut egui::Ui, auto: &mut Registry, fraction: f32, l
 }
 
 // ---------------------------------------------------------------------------
-// 15. All-In-One Specific Helpers (Recipe Tile & Guardrails Table)
+// 15. Colored Readiness Pill, Interactive Chip & Collapsible Sub-Section
 // ---------------------------------------------------------------------------
 
-/// Equal-height selectable recipe tile: semibold title + muted 1-line summary,
-/// `ACCENT` border + `ACCENT_TINT` fill when selected.
-#[allow(clippy::too_many_arguments)]
-pub fn recipe_tile(
-    ui: &mut egui::Ui,
-    auto: &mut Registry,
-    auto_id: &str,
-    width: f32,
-    title: &str,
-    summary: &str,
-    selected: bool,
-) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(width.max(96.0), RECIPE_CARD_H), Sense::click());
-    auto.add(auto_id, r, title);
-
-    let fill = if selected {
-        ACCENT_TINT
-    } else if resp.hovered() {
-        BG_CONTROL_HOVER
-    } else {
-        BG_CONTROL
-    };
-    let stroke_col = if selected { ACCENT_HOVER } else if resp.hovered() { BORDER_HOVER } else { BORDER };
-
-    ui.painter().rect_filled(r, CornerRadius::same(RADIUS_CONTROL), fill);
-    ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_CONTROL), Stroke::new(1.0, stroke_col), StrokeKind::Inside);
-
-    let inner_x = r.min.x + SPACE_SM;
-    let max_w = (r.width() - SPACE_LG).max(24.0);
-    let title_g = layout_truncated(ui.painter(), title, font_value_semibold(), TEXT_PRIMARY, max_w);
-    let sub_g = layout_truncated(ui.painter(), summary, font_caption(), TEXT_MUTED, max_w);
-
-    let total_text_h = if summary.is_empty() { title_g.size().y } else { title_g.size().y + SPACE_XS + sub_g.size().y };
-    let top_y = r.center().y - total_text_h * 0.5;
-    ui.painter().galley(pos2(inner_x, top_y), title_g, TEXT_PRIMARY);
-    if !summary.is_empty() {
-        ui.painter().galley(pos2(inner_x, top_y + total_text_h - sub_g.size().y), sub_g, TEXT_MUTED);
+/// Color-coded pill badge (Green / Yellow / Red hardware readiness) with matching `CHIP_H` pill geometry.
+pub fn colored_pill(ui: &mut egui::Ui, text: &str, fg: Color32, fill: Color32, tooltip: Option<&str>) -> egui::Response {
+    let font = font_caption();
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let w = (g.size().x + SPACE_MD + SPACE_XS).max(36.0);
+    let (r, mut resp) = ui.allocate_exact_size(vec2(w, CHIP_H), Sense::hover());
+    if let Some(tip) = tooltip {
+        resp = resp.on_hover_text(tip);
     }
+    ui.painter().rect_filled(r, CornerRadius::same(RADIUS_PILL), fill);
+    ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_PILL), Stroke::new(1.0, fg.linear_multiply(0.45)), StrokeKind::Inside);
+    ui.painter().galley(pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, fg);
+    resp
+}
+
+/// Compact collapsible sub-section toggle row with vector chevron and muted caption label.
+pub fn collapsible_toggle_row(ui: &mut egui::Ui, auto: &mut Registry, auto_id: &str, label: &str, open: &mut bool) -> bool {
+    let w = ui.available_width().max(80.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    auto.add(auto_id, r, label);
+
+    if resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(RADIUS_CONTROL), BG_CONTROL_HOVER.linear_multiply(0.45));
+    }
+    paint_chevron(ui.painter(), pos2(r.min.x + SPACE_SM, r.center().y), *open, TEXT_MUTED);
+    let text_x = r.min.x + SPACE_LG + SPACE_XS;
+    let fg = if resp.hovered() || *open { TEXT_PRIMARY } else { TEXT_MUTED };
+    let g = layout_truncated(ui.painter(), label, font_caption(), fg, (r.max.x - text_x).max(16.0));
+    ui.painter().galley(pos2(text_x, r.center().y - g.size().y * 0.5), g, fg);
+
+    if resp.clicked() {
+        *open = !*open;
+        true
+    } else {
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 16. AI Video Studio Multi-Color Accents, Gradients, Style Cards & Hero CTA
+// ---------------------------------------------------------------------------
+
+/// Return a semi-transparent tint of `c` (`alpha` in `0..=255`).
+pub fn tint(c: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+/// Linearly blend two RGB colors (`t` clamped to `0.0..=1.0`).
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let u = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 { (f32::from(x) + (f32::from(y) - f32::from(x)) * u).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), mix(a.a(), b.a()))
+}
+
+/// Lift an accent color toward white for crisp hover states.
+pub fn brighten(c: Color32, amount: f32) -> Color32 {
+    lerp_color(c, Color32::WHITE, amount.clamp(0.0, 1.0))
+}
+
+/// Paint a smooth horizontal linear gradient inside a rounded rectangle using a vertex-colored mesh.
+pub fn paint_rounded_gradient(painter: &egui::Painter, rect: Rect, radius: f32, left: Color32, right: Color32) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let w = rect.width().max(1.0);
+    let color_at = |x: f32| lerp_color(left, right, (x - rect.min.x) / w);
+
+    let corners = [
+        (pos2(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0_f32),
+        (pos2(rect.max.x - r, rect.max.y - r), 0.0_f32, std::f32::consts::FRAC_PI_2),
+        (pos2(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (pos2(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+    ];
+
+    let mut mesh = egui::Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, color_at(center.x));
+
+    let segs = 5usize;
+    for &(cc, a0, a1) in &corners {
+        for s in 0..=segs {
+            let frac = s as f32 / segs as f32;
+            let ang = a0 + (a1 - a0) * frac;
+            let p = pos2(cc.x + ang.cos() * r, cc.y + ang.sin() * r);
+            mesh.colored_vertex(p, color_at(p.x));
+        }
+    }
+
+    let ring_len = mesh.vertices.len().saturating_sub(1);
+    if ring_len >= 3 {
+        for i in 0..ring_len {
+            let a = (i + 1) as u32;
+            let b = ((i + 1) % ring_len + 1) as u32;
+            mesh.add_triangle(0, a, b);
+        }
+        painter.add(mesh);
+    }
+}
+
+/// Paint a subtle dashed rectangular frame around an image dropzone card.
+pub fn paint_dashed_border(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let dash = 6.0;
+    let gap = 4.0;
+    let stroke = Stroke::new(1.0, color);
+    let mut x = rect.min.x + 6.0;
+    while x < rect.max.x - 6.0 {
+        let x1 = (x + dash).min(rect.max.x - 6.0);
+        painter.line_segment([pos2(x, rect.min.y), pos2(x1, rect.min.y)], stroke);
+        painter.line_segment([pos2(x, rect.max.y), pos2(x1, rect.max.y)], stroke);
+        x += dash + gap;
+    }
+    let mut y = rect.min.y + 6.0;
+    while y < rect.max.y - 6.0 {
+        let y1 = (y + dash).min(rect.max.y - 6.0);
+        painter.line_segment([pos2(rect.min.x, y), pos2(rect.min.x, y1)], stroke);
+        painter.line_segment([pos2(rect.max.x, y), pos2(rect.max.x, y1)], stroke);
+        y += dash + gap;
+    }
+}
+
+/// Specification for a vibrant multi-color Style & Effects grid card.
+pub struct StyleCardSpec<'a> {
+    pub auto_id: &'a str,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub icon: Icon,
+    pub accent: Color32,
+    pub secondary_accent: Option<Color32>,
+    pub selected: bool,
+    pub width: f32,
+}
+
+/// Selectable visual Style & Effects card with tinted background, icon badge, 2-word subtitle,
+/// and glowing colored active border.
+pub fn style_effect_card(ui: &mut egui::Ui, auto: &mut Registry, spec: &StyleCardSpec<'_>) -> bool {
+    let h = 54.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(spec.width.max(108.0), h), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    auto.add(spec.auto_id, r, spec.title);
+
+    let secondary = spec.secondary_accent.unwrap_or(spec.accent);
+
+    if spec.selected {
+        ui.painter().rect_filled(r.expand(2.5), CornerRadius::same(RADIUS_CARD + 2), tint(spec.accent, 44));
+    }
+
+    // Dark studio base (#171922) overlaid with a rich left-to-right atmospheric accent gradient
+    ui.painter().rect_filled(r, CornerRadius::same(RADIUS_CARD), STYLE_CARD_BASE);
+    let (left_alpha, right_alpha): (u8, u8) = if spec.selected {
+        (62, 24)
+    } else if resp.hovered() {
+        (52, 18)
+    } else {
+        (42, 12)
+    };
+    let right_col = if spec.secondary_accent.is_some() {
+        tint(secondary, right_alpha.saturating_add(16))
+    } else {
+        tint(spec.accent, right_alpha)
+    };
+    paint_rounded_gradient(ui.painter(), r, f32::from(RADIUS_CARD), tint(spec.accent, left_alpha), right_col);
+
+    let (border_w, border_col) = if spec.selected {
+        (2.0, spec.accent)
+    } else if resp.hovered() {
+        (1.0, tint(spec.accent, 155))
+    } else {
+        (1.0, tint(spec.accent, 72))
+    };
+    ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_CARD), Stroke::new(border_w, border_col), StrokeKind::Inside);
+
+    // Left colored icon badge (alpha ~55 fill + bright colored vector icon)
+    let badge_s = 28.0;
+    let badge_r = Rect::from_min_size(pos2(r.min.x + SPACE_SM, r.center().y - badge_s * 0.5), vec2(badge_s, badge_s));
+    let badge_fill = if spec.selected { tint(spec.accent, 88) } else { tint(spec.accent, 55) };
+    let icon_fg = if spec.selected { Color32::WHITE } else { brighten(spec.accent, 0.30) };
+    ui.painter().rect_filled(badge_r, CornerRadius::same(RADIUS_CONTROL), badge_fill);
+    if spec.selected {
+        ui.painter().rect_stroke(badge_r, CornerRadius::same(RADIUS_CONTROL), Stroke::new(1.0, tint(spec.accent, 190)), StrokeKind::Inside);
+    }
+    icons::paint(ui.painter(), Rect::from_center_size(badge_r.center(), vec2(14.0, 14.0)), spec.icon, icon_fg);
+
+    // Title + concise 1-line subtitle
+    let text_x = badge_r.max.x + SPACE_SM;
+    let max_w = (r.max.x - text_x - SPACE_SM).max(24.0);
+    let title_fg = if spec.selected || resp.hovered() { Color32::WHITE } else { TEXT_PRIMARY };
+    let sub_fg = if spec.selected { brighten(spec.accent, 0.58) } else { TEXT_MUTED };
+    let title_g = layout_truncated(ui.painter(), spec.title, font_value_semibold(), title_fg, max_w);
+    let sub_g = layout_truncated(ui.painter(), spec.subtitle, font_caption(), sub_fg, max_w);
+
+    let total_h = title_g.size().y + 2.0 + sub_g.size().y;
+    let top_y = r.center().y - total_h * 0.5;
+    ui.painter().galley(pos2(text_x, top_y), title_g, title_fg);
+    ui.painter().galley(pos2(text_x, top_y + total_h - sub_g.size().y), sub_g, sub_fg);
 
     resp.clicked()
 }
 
-/// Clean 2-column key/value table for Active Guardrails with fixed `112px` muted label column,
-/// normal value column, and thin `1px` row dividers.
-pub fn guardrails_table(
+/// Interactive tinted pill chip with a custom category accent color (Quick Refine suggestions).
+pub fn tinted_chip(ui: &mut egui::Ui, auto: &mut Registry, auto_id: &str, label: &str, accent: Color32) -> bool {
+    let font = font_caption();
+    let raw_g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT_PRIMARY);
+    let w = (raw_g.size().x + SPACE_MD + SPACE_XS).max(44.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    auto.add(auto_id, r, label);
+
+    let fill = if resp.is_pointer_button_down_on() {
+        accent
+    } else if resp.hovered() {
+        tint(accent, 48)
+    } else {
+        tint(accent, 26)
+    };
+    let border = if resp.hovered() { accent } else { tint(accent, 95) };
+    let fg = if resp.is_pointer_button_down_on() { Color32::WHITE } else { brighten(accent, 0.55) };
+
+    ui.painter().rect_filled(r, CornerRadius::same(RADIUS_PILL), fill);
+    ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_PILL), Stroke::new(1.0, border), StrokeKind::Inside);
+    let g = layout_truncated(ui.painter(), label, font, fg, (r.width() - SPACE_SM).max(16.0));
+    ui.painter().galley(pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, fg);
+    resp.clicked()
+}
+
+/// Specification for a vibrant horizontal gradient button (e.g. Refine Prompt, Add to Timeline).
+pub struct GradientButtonSpec<'a> {
+    pub id: &'a str,
+    pub icon: Option<Icon>,
+    pub text: &'a str,
+    pub left: Color32,
+    pub right: Color32,
+    pub border: Option<Color32>,
+    pub glow: Option<Color32>,
+    pub width: Option<f32>,
+    pub height: f32,
+    pub enabled: bool,
+    pub tooltip: Option<&'a str>,
+}
+
+/// Gradient-filled button with crisp hover brightening and luminous border.
+pub fn gradient_button(ui: &mut egui::Ui, auto: &mut Registry, spec: &GradientButtonSpec<'_>) -> bool {
+    let w = spec.width.unwrap_or_else(|| ui.available_width()).max(64.0);
+    let h = spec.height.max(24.0);
+    let sense = if spec.enabled { Sense::click() } else { Sense::hover() };
+    let (r, mut resp) = ui.allocate_exact_size(vec2(w, h), sense);
+    if spec.enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if let Some(tip) = spec.tooltip {
+        resp = resp.on_hover_text(tip);
+    }
+    auto.add(spec.id, r, spec.text);
+    if let Some(el) = auto.elements.last_mut() {
+        el.enabled = Some(spec.enabled);
+    }
+
+    let (c0, c1) = if !spec.enabled {
+        (with_disabled_alpha(spec.left), with_disabled_alpha(spec.right))
+    } else if resp.is_pointer_button_down_on() {
+        (lerp_color(spec.left, Color32::BLACK, 0.14), lerp_color(spec.right, Color32::BLACK, 0.14))
+    } else if resp.hovered() {
+        (brighten(spec.left, 0.12), brighten(spec.right, 0.12))
+    } else {
+        (spec.left, spec.right)
+    };
+
+    if spec.enabled && resp.hovered() {
+        let glow_col = spec.glow.unwrap_or(spec.right);
+        ui.painter().rect_filled(r.expand(1.5), CornerRadius::same(RADIUS_CONTROL + 2), tint(glow_col, 42));
+    }
+    paint_rounded_gradient(ui.painter(), r, f32::from(RADIUS_CONTROL), c0, c1);
+    if spec.enabled {
+        let border_col = if resp.hovered() {
+            spec.glow.or(spec.border).unwrap_or_else(|| tint(Color32::WHITE, 64))
+        } else {
+            spec.border.unwrap_or_else(|| tint(Color32::WHITE, 42))
+        };
+        ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_CONTROL), Stroke::new(1.0, border_col), StrokeKind::Inside);
+    }
+
+    let fg = if spec.enabled { Color32::WHITE } else { with_disabled_alpha(Color32::WHITE) };
+    let icon_s = 13.0;
+    let icon_gap = if spec.icon.is_some() { SPACE_XS + 2.0 } else { 0.0 };
+    let icon_total = if spec.icon.is_some() { icon_s + icon_gap } else { 0.0 };
+    let g = layout_truncated(ui.painter(), spec.text, font_value_semibold(), fg, (r.width() - icon_total - SPACE_MD).max(16.0));
+    let content_w = icon_total + g.size().x;
+    let sx = (r.center().x - content_w * 0.5).max(r.min.x + SPACE_SM);
+    if let Some(icon) = spec.icon {
+        icons::paint(ui.painter(), Rect::from_center_size(pos2(sx + icon_s * 0.5, r.center().y), vec2(icon_s, icon_s)), icon, fg);
+    }
+    ui.painter().galley(pos2(sx + icon_total, r.center().y - g.size().y * 0.5), g, fg);
+
+    spec.enabled && resp.clicked()
+}
+
+/// Specification for the Hero Generate Video CTA with integrated right-aligned time estimate badge.
+pub struct HeroCtaSpec<'a> {
+    pub id: &'a str,
+    pub eta_auto_id: &'a str,
+    pub icon: Option<Icon>,
+    pub label: &'a str,
+    pub eta_badge: &'a str,
+    pub enabled: bool,
+    pub locked: bool,
+    pub disabled_tip: Option<&'a str>,
+}
+
+/// Full-width primary CTA button:
+/// - Ready/Enabled: vibrant royal-blue gradient (`#2563EB` -> `#1D4ED8`), brightening on hover (`#3B82F6`)
+///   and pressing (`#1E40AF`), subtle top highlight edge, centered icon + bold white label, and a
+///   compact translucent dark time pill on the right.
+/// - Locked (engine not downloaded): muted `#1E222D` fill, `#64748B` lock icon + text, non-clickable.
+pub fn hero_generate_cta(ui: &mut egui::Ui, auto: &mut Registry, spec: &HeroCtaSpec<'_>) -> bool {
+    let w = ui.available_width().max(120.0);
+    let h = 40.0;
+    let sense = if spec.enabled { Sense::click() } else { Sense::hover() };
+    let (r, mut resp) = ui.allocate_exact_size(vec2(w, h), sense);
+    if spec.enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    } else if let Some(tip) = spec.disabled_tip {
+        resp = resp.on_hover_text(tip);
+    }
+    auto.add(spec.id, r, spec.label);
+    if let Some(el) = auto.elements.last_mut() {
+        el.enabled = Some(spec.enabled);
+    }
+
+    if spec.locked {
+        ui.painter().rect_filled(r, CornerRadius::same(RADIUS_CARD), CTA_LOCKED_BG);
+        ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_CARD), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+
+        let fg = CTA_LOCKED_FG;
+        let icon_s = 14.0;
+        let icon_gap = SPACE_SM;
+        let icon_total = if spec.icon.is_some() { icon_s + icon_gap } else { 0.0 };
+        let lbl_g = layout_truncated(ui.painter(), spec.label, font_value_semibold(), fg, (r.width() - icon_total - SPACE_LG).max(24.0));
+        let content_w = icon_total + lbl_g.size().x;
+        let sx = (r.center().x - content_w * 0.5).max(r.min.x + SPACE_MD);
+        if let Some(icon) = spec.icon {
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(sx + icon_s * 0.5, r.center().y), vec2(icon_s, icon_s)), icon, fg);
+        }
+        ui.painter().galley(pos2(sx + icon_total, r.center().y - lbl_g.size().y * 0.5), lbl_g, fg);
+        return false;
+    }
+
+    let (c0, c1) = if !spec.enabled {
+        (with_disabled_alpha(CTA_BLUE_TOP), with_disabled_alpha(CTA_BLUE_BOT))
+    } else if resp.is_pointer_button_down_on() {
+        (CTA_BLUE_PRESS, CTA_BLUE_BOT)
+    } else if resp.hovered() {
+        (CTA_BLUE_HOVER, CTA_BLUE_TOP)
+    } else {
+        (CTA_BLUE_TOP, CTA_BLUE_BOT)
+    };
+
+    if spec.enabled {
+        let glow_alpha = if resp.hovered() { 68 } else { 34 };
+        ui.painter().rect_filled(r.expand(2.0), CornerRadius::same(RADIUS_CARD + 2), tint(CTA_BLUE_HOVER, glow_alpha));
+    }
+    paint_rounded_gradient(ui.painter(), r, f32::from(RADIUS_CARD), c0, c1);
+
+    // Subtle top highlight edge + outer stroke
+    let border_col = if !spec.enabled {
+        tint(CTA_BLUE_TOP, 80)
+    } else if resp.hovered() {
+        tint(Color32::WHITE, 96)
+    } else {
+        tint(Color32::WHITE, 52)
+    };
+    ui.painter().rect_stroke(r, CornerRadius::same(RADIUS_CARD), Stroke::new(1.0, border_col), StrokeKind::Inside);
+    if spec.enabled {
+        ui.painter().line_segment(
+            [pos2(r.min.x + f32::from(RADIUS_CARD), r.min.y + 1.0), pos2(r.max.x - f32::from(RADIUS_CARD), r.min.y + 1.0)],
+            Stroke::new(1.0, tint(Color32::WHITE, 72)),
+        );
+    }
+
+    let fg = if spec.enabled { Color32::WHITE } else { with_disabled_alpha(Color32::WHITE) };
+
+    // Right-aligned compact translucent dark time pill inside the button
+    let eta_g = ui.painter().layout_no_wrap(spec.eta_badge.to_string(), font_tabular(), fg);
+    let badge_w = (eta_g.size().x + SPACE_MD).min((r.width() * 0.42).max(56.0));
+    let badge_h = 22.0;
+    let badge_r = Rect::from_min_size(pos2(r.max.x - badge_w - SPACE_SM, r.center().y - badge_h * 0.5), vec2(badge_w, badge_h));
+    auto.add(spec.eta_auto_id, badge_r, spec.eta_badge);
+    ui.painter().rect_filled(badge_r, CornerRadius::same(RADIUS_PILL), Color32::from_rgba_unmultiplied(10, 15, 30, if spec.enabled { 115 } else { 72 }));
+    ui.painter().rect_stroke(badge_r, CornerRadius::same(RADIUS_PILL), Stroke::new(1.0, tint(Color32::WHITE, 36)), StrokeKind::Inside);
+    let clipped_eta = layout_truncated(ui.painter(), spec.eta_badge, font_tabular(), fg, (badge_r.width() - SPACE_SM).max(20.0));
+    ui.painter().galley(pos2(badge_r.center().x - clipped_eta.size().x * 0.5, badge_r.center().y - clipped_eta.size().y * 0.5), clipped_eta, fg);
+
+    // Centered icon + bold white label within the region left of the time pill
+    let left_bound = r.min.x + SPACE_MD;
+    let right_bound = (badge_r.min.x - SPACE_SM).max(left_bound + 24.0);
+    let avail_center_w = (right_bound - left_bound).max(24.0);
+    let icon_s = 14.0;
+    let icon_gap = SPACE_SM;
+    let icon_total = if spec.icon.is_some() { icon_s + icon_gap } else { 0.0 };
+    let lbl_g = layout_truncated(ui.painter(), spec.label, font_section_title(), fg, (avail_center_w - icon_total).max(16.0));
+    let content_w = icon_total + lbl_g.size().x;
+    let sx = (left_bound + (avail_center_w - content_w) * 0.5).max(left_bound);
+    if let Some(icon) = spec.icon {
+        icons::paint(ui.painter(), Rect::from_center_size(pos2(sx + icon_s * 0.5, r.center().y), vec2(icon_s, icon_s)), icon, fg);
+    }
+    ui.painter().galley(pos2(sx + icon_total, r.center().y - lbl_g.size().y * 0.5), lbl_g, fg);
+
+    spec.enabled && resp.clicked()
+}
+
+/// Multi-color animated progress card shown while a video is generating.
+pub fn animated_gradient_progress_card(
     ui: &mut egui::Ui,
     auto: &mut Registry,
-    title: &str,
-    clear_id: &str,
-    clear_label: &str,
-    rows: &[(String, String)],
-) -> bool {
-    let mut cleared = false;
+    fraction: f32,
+    status_label: &str,
+    prog: &Arc<Progress>,
+    cancel_id: &str,
+    cancel_label: &str,
+) {
     let outer_w = ui.available_width().max(120.0);
     let inner_w = (outer_w - SPACE_MD * 2.0).max(80.0);
+    let t = ui.ctx().input(|i| i.time) as f32;
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+
+    let pulse = (t * 2.4).sin() * 0.5 + 0.5;
+    let border_col = lerp_color(MIDNIGHT_BORDER_HOVER, MIDNIGHT_GLOW, pulse);
 
     egui::Frame::new()
-        .fill(BG_CONTROL_ACTIVE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+        .fill(STUDIO_ELEVATED_BG)
+        .stroke(Stroke::new(1.25, border_col))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
         .inner_margin(Margin::same(SPACE_MD as i8))
         .show(ui, |ui| {
             ui.set_min_width(inner_w);
             ui.set_max_width(inner_w);
-            ui.spacing_mut().item_spacing = vec2(SPACE_SM, SPACE_XS);
+            ui.spacing_mut().item_spacing = vec2(SPACE_SM, SPACE_SM);
 
             ui.horizontal(|ui| {
-                let lbl_w = (inner_w - 64.0).max(40.0);
-                let (r, _) = ui.allocate_exact_size(vec2(lbl_w, 24.0), Sense::hover());
-                let g = layout_truncated(ui.painter(), title, font_value_semibold(), TEXT_PRIMARY, lbl_w);
-                ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT_PRIMARY);
+                ui.spinner();
+                let cancel_w = 64.0;
+                let lbl_w = (inner_w - cancel_w - SPACE_LG - 14.0).max(40.0);
+                let (lbl_r, _) = ui.allocate_exact_size(vec2(lbl_w, 24.0), Sense::hover());
+                let g = layout_truncated(ui.painter(), status_label, font_value_semibold(), TEXT_PRIMARY, lbl_w);
+                ui.painter().galley(pos2(lbl_r.min.x, lbl_r.center().y - g.size().y * 0.5), g, TEXT_PRIMARY);
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ghost_button_sized(ui, auto, clear_id, clear_label, None, None, 24.0, true) {
-                        cleared = true;
+                    if ghost_button_sized(ui, auto, cancel_id, cancel_label, None, Some(cancel_w), 24.0, true) {
+                        prog.cancel.store(true, Ordering::Relaxed);
                     }
                 });
             });
 
-            let (label_w, val_w) = split_setting_columns(inner_w);
-            for (idx, (k, v)) in rows.iter().enumerate() {
-                if idx > 0 {
-                    inline_divider(ui);
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_SM;
-                    let (kr, _) = ui.allocate_exact_size(vec2(label_w, 22.0), Sense::hover());
-                    let kg = layout_truncated(ui.painter(), k, font_caption(), TEXT_MUTED, (label_w - SPACE_XS).max(16.0));
-                    ui.painter().galley(pos2(kr.min.x, kr.center().y - kg.size().y * 0.5), kg, TEXT_MUTED);
-
-                    let (vr, _) = ui.allocate_exact_size(vec2(val_w, 22.0), Sense::hover());
-                    let vg = layout_truncated(ui.painter(), v, font_value(), TEXT_PRIMARY, val_w);
-                    ui.painter().galley(pos2(vr.min.x, vr.center().y - vg.size().y * 0.5), vg, TEXT_PRIMARY);
-                });
-            }
+            let bar_h = 8.0;
+            let (bar_r, _) = ui.allocate_exact_size(vec2(inner_w, bar_h), Sense::hover());
+            ui.painter().rect_filled(bar_r, CornerRadius::same(RADIUS_PILL), STUDIO_CARD_BG);
+            let clamped = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+            let min_fill = bar_h.max(inner_w * 0.06);
+            let fill_w = (bar_r.width() * clamped).max(min_fill).min(bar_r.width());
+            let fill_r = Rect::from_min_size(bar_r.min, vec2(fill_w, bar_r.height()));
+            let c0 = lerp_color(STYLE_DEEP_INDIGO, STYLE_MIDNIGHT_CYAN, pulse * 0.40);
+            let c1 = lerp_color(MIDNIGHT_GLOW, brighten(MIDNIGHT_GLOW, 0.18), pulse * 0.40);
+            paint_rounded_gradient(ui.painter(), fill_r, bar_h * 0.5, c0, c1);
         });
-
-    cleared
 }

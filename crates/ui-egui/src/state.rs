@@ -209,7 +209,8 @@ pub enum CreatorTool {
 #[serde(rename_all = "camelCase")]
 pub enum AiToolsTab {
     #[default]
-    AllInOne,
+    #[serde(alias = "allInOne")]
+    AiVideoGen,
     AudioText,
     VideoVisuals,
 }
@@ -247,10 +248,49 @@ pub struct AiToolsState {
     pub bg_custom_path: Option<String>,
     pub all_in_one_prompt: String,
     pub all_in_one_attachments: Vec<String>,
-    pub all_in_one_fetch_wikimedia: bool,
     pub all_in_one_ollama_url: String,
     #[serde(default)]
-    pub selected_skill_recipe_id: Option<String>,
+    pub video_gen_mode: filmcraft_engine::ai_video_gen::VideoGenMode,
+    #[serde(default)]
+    pub video_gen_prompt: String,
+    #[serde(default)]
+    pub video_gen_negative_prompt: String,
+    #[serde(default)]
+    pub video_gen_show_negative: bool,
+    #[serde(default)]
+    pub video_gen_style: filmcraft_engine::ai_video_gen::VideoStylePreset,
+    #[serde(default)]
+    pub video_gen_camera: filmcraft_engine::ai_video_gen::VideoCameraPreset,
+    #[serde(default)]
+    pub video_gen_resolution: filmcraft_engine::ai_video_gen::VideoResolutionPreset,
+    #[serde(default)]
+    pub video_gen_duration: filmcraft_engine::ai_video_gen::VideoDurationPreset,
+    #[serde(default)]
+    pub video_gen_steps: f64,
+    #[serde(default)]
+    pub video_gen_seed: String,
+    #[serde(default)]
+    pub video_gen_reference_image: Option<String>,
+    #[serde(default)]
+    pub video_gen_use_custom_endpoint: bool,
+    #[serde(default)]
+    pub video_gen_custom_endpoint: String,
+    #[serde(default)]
+    pub video_gen_show_endpoint: bool,
+    #[serde(default)]
+    pub video_gen_show_advanced: bool,
+    #[serde(skip)]
+    pub video_gen_endpoint_status: Option<(bool, String)>,
+    #[serde(skip)]
+    pub video_gen_show_clarifications: bool,
+    #[serde(skip)]
+    pub video_gen_download_job: Option<u64>,
+    #[serde(skip)]
+    pub video_gen_generate_job: Option<u64>,
+    #[serde(skip)]
+    pub video_gen_error: Option<String>,
+    #[serde(skip)]
+    pub video_gen_last_output: Option<String>,
     #[serde(default)]
     pub vod_custom_game_hints: String,
     #[serde(default)]
@@ -269,10 +309,6 @@ pub struct AiToolsState {
     pub vod_export_dir: String,
     #[serde(default)]
     pub vod_export_mode: String,
-    #[serde(skip)]
-    pub cached_skill_recipes: Vec<filmcraft_engine::all_in_one::EditingSkillRecipe>,
-    #[serde(skip)]
-    pub skill_recipes_loaded: bool,
     pub subtitle_language: String,
     pub subtitle_model: String,
     pub subtitle_reels_mode: bool,
@@ -366,7 +402,7 @@ impl AiToolsState {
 impl Default for AiToolsState {
     fn default() -> Self {
         Self {
-            active_tab: AiToolsTab::AllInOne,
+            active_tab: AiToolsTab::AiVideoGen,
             threshold_db: -38.0,
             min_pause_ms: 450.0,
             padding_ms: 80.0,
@@ -391,9 +427,28 @@ impl Default for AiToolsState {
             bg_custom_path: None,
             all_in_one_prompt: String::new(),
             all_in_one_attachments: Vec::new(),
-            all_in_one_fetch_wikimedia: false,
             all_in_one_ollama_url: "http://127.0.0.1:11434".into(),
-            selected_skill_recipe_id: None,
+            video_gen_mode: filmcraft_engine::ai_video_gen::VideoGenMode::TextToVideo,
+            video_gen_prompt: String::new(),
+            video_gen_negative_prompt: filmcraft_engine::ai_video_gen::DEFAULT_NEGATIVE_PROMPT.into(),
+            video_gen_show_negative: false,
+            video_gen_style: filmcraft_engine::ai_video_gen::VideoStylePreset::CinematicMoody,
+            video_gen_camera: filmcraft_engine::ai_video_gen::VideoCameraPreset::Auto,
+            video_gen_resolution: filmcraft_engine::ai_video_gen::VideoResolutionPreset::Wide832x480,
+            video_gen_duration: filmcraft_engine::ai_video_gen::VideoDurationPreset::Sec5,
+            video_gen_steps: f64::from(filmcraft_engine::ai_video_gen::DEFAULT_STEPS),
+            video_gen_seed: "42".into(),
+            video_gen_reference_image: None,
+            video_gen_use_custom_endpoint: false,
+            video_gen_custom_endpoint: filmcraft_engine::ai_video_gen::DEFAULT_CUSTOM_ENDPOINT.into(),
+            video_gen_show_endpoint: false,
+            video_gen_show_advanced: false,
+            video_gen_endpoint_status: None,
+            video_gen_show_clarifications: false,
+            video_gen_download_job: None,
+            video_gen_generate_job: None,
+            video_gen_error: None,
+            video_gen_last_output: None,
             vod_custom_game_hints: String::new(),
             vod_games_input: String::new(),
             vod_games_confirmed: false,
@@ -403,8 +458,6 @@ impl Default for AiToolsState {
             vod_compute_device: filmcraft_engine::ai_models::AiExecutionMode::Auto,
             vod_export_dir: String::new(),
             vod_export_mode: "mp4".into(),
-            cached_skill_recipes: Vec::new(),
-            skill_recipes_loaded: false,
             subtitle_language: "bg".into(),
             subtitle_model: "large-v3-turbo".into(),
             subtitle_reels_mode: false,

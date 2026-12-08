@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod ai_models;
+pub mod ai_video_gen;
 pub mod all_in_one;
 pub mod audio_enhance;
 pub mod auto_reframe;
@@ -656,6 +657,10 @@ pub struct Session {
     pub bg_removal_cache: bg_removal::BgRemovalCache,
     /// Orpheus All-In-One background jobs applied on completion.
     pub all_in_one_jobs: Vec<all_in_one::PendingAllInOneJob>,
+    /// Local AI Video Gen (Wan 2.2 TI2V-5B) background download/generation jobs.
+    pub ai_video_gen_jobs: Vec<ai_video_gen::PendingVideoGenJob>,
+    /// Shared live runtime status & last output path for AI Video Gen.
+    pub ai_video_gen_state: Arc<std::sync::Mutex<ai_video_gen::VideoGenRuntimeState>>,
     /// Stream VOD Chapterizer background jobs applied on completion.
     pub vod_chapters_jobs: Vec<vod_chapters::PendingVodChapterJob>,
     /// Most recent detected VOD chapters with their raw CLIP cluster centroids for review & visual prototype saving.
@@ -788,6 +793,8 @@ impl Session {
             bg_removal_report: None,
             bg_removal_cache: bg_removal::BgRemovalCache::default(),
             all_in_one_jobs: Vec::new(),
+            ai_video_gen_jobs: Vec::new(),
+            ai_video_gen_state: Arc::default(),
             all_in_one_report: None,
             vod_chapters_jobs: Vec::new(),
             last_vod_chapters: Vec::new(),
@@ -899,6 +906,7 @@ impl Session {
         vod_chapters::poll(self);
         silence::poll(self);
         all_in_one::poll(self);
+        ai_video_gen::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
         let Some(p) = self.persistence.as_mut() else { return };

@@ -9,7 +9,11 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
-use egui::{Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Color32, CornerRadius, Margin, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use filmcraft_engine::ai_video_gen::{
+    self, ClarifyingDimension, HardwareAssessment, HardwareCompatibility, MAX_STEPS, MIN_STEPS, VideoCameraPreset, VideoDurationPreset, VideoGenMode,
+    VideoGenParams, VideoGenStatus, VideoResolutionPreset, VideoStylePreset,
+};
 use filmcraft_engine::audio_enhance::NoiseReductionStrength;
 use filmcraft_engine::auto_reframe::{FacecamPlacement, FacecamRegion, ReframeAspect, ReframeMode, ReframeSmoothing};
 use filmcraft_engine::bg_removal::{BgEdgeSoftness, BgRemovalMode};
@@ -99,6 +103,48 @@ fn poll_silence_job(app: &mut FilmcraftApp) {
             app.ui.ai_tools.silence_job = None;
             app.ui.status = tlf!("Auto-Cut Silence failed: {err}", err = e);
             app.ui.ai_tools.push_toast(tl!("Auto-Cut Silence"), app.ui.status.clone(), true);
+        }
+    }
+}
+
+fn poll_video_gen_jobs(app: &mut FilmcraftApp) {
+    if let Some(id) = app.ui.ai_tools.video_gen_download_job {
+        match check_job_finished(app, id) {
+            None => app.ui.ai_tools.video_gen_download_job = None,
+            Some(FinishedOutcome::Running) => {}
+            Some(FinishedOutcome::Ok(_)) => {
+                app.ui.ai_tools.video_gen_download_job = None;
+                app.ui.ai_tools.video_gen_error = None;
+                app.ui.status = tl!("Wan 2.2 TI2V-5B ready offline").into();
+                app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), false);
+            }
+            Some(FinishedOutcome::Err(e)) => {
+                app.ui.ai_tools.video_gen_download_job = None;
+                app.ui.ai_tools.video_gen_error = Some(e.clone());
+                app.ui.status = tlf!("Wan 2.2 download failed: {err}", err = e);
+                app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), true);
+            }
+        }
+    }
+    if let Some(id) = app.ui.ai_tools.video_gen_generate_job {
+        match check_job_finished(app, id) {
+            None => app.ui.ai_tools.video_gen_generate_job = None,
+            Some(FinishedOutcome::Running) => {}
+            Some(FinishedOutcome::Ok(_)) => {
+                app.ui.ai_tools.video_gen_generate_job = None;
+                app.ui.ai_tools.video_gen_error = None;
+                if let Some(path) = app.session.ai_video_gen_state.lock().unwrap_or_else(PoisonError::into_inner).last_output_path.clone() {
+                    app.ui.ai_tools.video_gen_last_output = Some(path);
+                }
+                app.ui.status = tl!("AI Video Gen complete").into();
+                app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), false);
+            }
+            Some(FinishedOutcome::Err(e)) => {
+                app.ui.ai_tools.video_gen_generate_job = None;
+                app.ui.ai_tools.video_gen_error = Some(e.clone());
+                app.ui.status = tlf!("AI Video Gen failed: {err}", err = e);
+                app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), true);
+            }
         }
     }
 }
@@ -323,6 +369,7 @@ pub fn poll_jobs(app: &mut FilmcraftApp) {
         }
     }
     poll_silence_job(app);
+    poll_video_gen_jobs(app);
     if !app.ui.ai_tools.has_active_mutation_job()
         && let Some(next) = app.ui.ai_tools.job_queue.pending.pop_front()
     {
@@ -337,7 +384,9 @@ pub fn show_toast_overlay(app: &mut FilmcraftApp, ctx: &egui::Context) {
         || app.ui.ai_tools.bg_model_download_job.is_some()
         || app.ui.ai_tools.ai_models_download_job.is_some()
         || app.ui.ai_tools.subtitle_engine_download_job.is_some()
-        || app.ui.ai_tools.subtitle_download_job.is_some();
+        || app.ui.ai_tools.subtitle_download_job.is_some()
+        || app.ui.ai_tools.video_gen_download_job.is_some()
+        || app.ui.ai_tools.video_gen_generate_job.is_some();
     let queued_count = app.ui.ai_tools.job_queue.pending.len();
     let now = ctx.input(|i| i.time);
 
@@ -396,6 +445,10 @@ pub fn show_toast_overlay(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                 tl!("Chapterizing stream VOD…")
                             } else if app.ui.ai_tools.silence_job.is_some() {
                                 tl!("Scanning audio for silent pauses…")
+                            } else if app.ui.ai_tools.video_gen_download_job.is_some() {
+                                tl!("Downloading Wan 2.2 TI2V-5B…")
+                            } else if app.ui.ai_tools.video_gen_generate_job.is_some() {
+                                tl!("Generating AI video…")
                             } else if app.ui.ai_tools.subtitle_download_job.is_some() {
                                 tl!("Downloading AI model…")
                             } else {
@@ -451,7 +504,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let status = cached_subtitle_status(ui.ctx(), !refresh_status);
 
     let tabs = [
-        TabItem { value: AiToolsTab::AllInOne, auto_id: "ai.tab.allInOne", label: tl!("All-In-One (BETA)") },
+        TabItem { value: AiToolsTab::AiVideoGen, auto_id: "ai.tab.videoGen", label: tl!("AI Video Gen") },
         TabItem { value: AiToolsTab::AudioText, auto_id: "ai.tab.audioText", label: tl!("Audio & Text") },
         TabItem { value: AiToolsTab::VideoVisuals, auto_id: "ai.tab.videoVisuals", label: tl!("Video & Visuals") },
     ];
@@ -459,14 +512,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     child.add_space(it::SPACE_MD);
 
     let scroll_w = (inner.width() - it::SPACE_SM).max(160.0);
-    let scroll_h = child.available_height().max(120.0);
+    let _scroll_h = child.available_height().max(120.0);
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("ai-tools-scroll").show(&mut child, |ui| {
         ui.set_min_width(scroll_w);
         ui.set_max_width(scroll_w);
         ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, 0.0);
         match app.ui.ai_tools.active_tab {
-            AiToolsTab::AllInOne => {
-                draw_all_in_one_tab(app, ui, scroll_h);
+            AiToolsTab::AiVideoGen => {
+                draw_ai_video_gen_tab(app, ui, &status);
             }
             AiToolsTab::AudioText => {
                 draw_subtitles_card(app, ui, &status);
@@ -1670,378 +1723,733 @@ fn open_game_catalog_in_os() {
     }
 }
 
-fn open_skills_folder_in_os() {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(dir) = filmcraft_engine::all_in_one::skills_dir() {
-        let _ = filmcraft_engine::all_in_one::ensure_skills_dir_with_template(&dir);
-        #[cfg(target_os = "windows")]
-        {
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+fn cached_video_gen_assessment(ctx: &egui::Context) -> HardwareAssessment {
+    let now = ctx.input(|i| i.time);
+    let cache_id = egui::Id::unique("ai-video-gen-hw-cache");
+    if let Some((saved_at, cached)) = ctx.data(|d| d.get_temp::<(f64, HardwareAssessment)>(cache_id))
+        && (now - saved_at).abs() < 10.0
+    {
+        return cached;
+    }
+    let profile = ai_video_gen::GpuProfile::detect();
+    let assessment = ai_video_gen::classify_hardware(&profile);
+    ctx.data_mut(|d| d.insert_temp(cache_id, (now, assessment.clone())));
+    assessment
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoQualityPreset {
+    Fast,
+    Balanced,
+    HighDetail,
+}
+
+impl VideoQualityPreset {
+    fn from_steps(steps: f64) -> Self {
+        let s = steps.round() as u32;
+        if s <= 10 {
+            Self::Fast
+        } else if s >= 28 {
+            Self::HighDetail
+        } else {
+            Self::Balanced
         }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open").arg(&dir).spawn();
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+
+    fn steps(self) -> f64 {
+        match self {
+            Self::Fast => 6.0,
+            Self::Balanced => 25.0,
+            Self::HighDetail => 30.0,
         }
     }
 }
 
-fn recipe_compact_subtitle(recipe: &filmcraft_engine::all_in_one::EditingSkillRecipe) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if recipe.remove_pauses {
-        parts.push(format!("{:.0} dB cuts", recipe.silence_threshold_db));
+fn video_gen_compat_pill(compat: HardwareCompatibility) -> (&'static str, Color32, Color32) {
+    match compat {
+        HardwareCompatibility::Optimal => ("Optimal", it::STYLE_EMERALD, it::tint(it::STYLE_EMERALD, 32)),
+        HardwareCompatibility::Supported => ("Compatible", it::STYLE_AMBER, it::tint(it::STYLE_AMBER, 32)),
+        HardwareCompatibility::Unsupported => ("Limited", it::CORAL_RED, it::tint(it::CORAL_RED, 32)),
     }
-    if let Some(sc) = recipe.zoom_punch_scale {
-        parts.push(format!("{sc:.0}% zoom"));
-    } else if recipe.auto_reframe {
-        parts.push(format!("{} reframe", recipe.aspect_ratio));
-    }
-    if recipe.generate_subtitles {
-        let cap = match recipe.subtitle_style.as_str() {
-            "tiktok" => "Kinetic captions",
-            "reels" => "Bold captions",
-            _ => "Clean subtitles",
-        };
-        parts.push(cap.to_string());
-    }
-    if parts.is_empty() { recipe.tagline.clone() } else { parts.join(" · ") }
 }
 
-fn draw_skill_recipes_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, inner_w: f32) -> Option<filmcraft_engine::all_in_one::EditingSkillRecipe> {
-    if !app.ui.ai_tools.skill_recipes_loaded {
-        app.ui.ai_tools.cached_skill_recipes = filmcraft_engine::all_in_one::load_all_skill_recipes();
-        app.ui.ai_tools.skill_recipes_loaded = true;
+fn video_gen_compat_tooltip(assessment: &HardwareAssessment) -> String {
+    let base = match assessment.compatibility {
+        HardwareCompatibility::Optimal => {
+            "Your graphics card has plenty of video memory (16 GB+ VRAM) to run the AI video engine at full speed."
+        }
+        HardwareCompatibility::Supported => {
+            "Your system meets all requirements to generate AI videos locally. Because your GPU uses shared system memory during rendering, clips take a few minutes to create — use 'Fast' quality for the quickest results."
+        }
+        HardwareCompatibility::Unsupported => {
+            "Your graphics card has limited video memory (under 8 GB VRAM). Video generation will still work using system RAM, but rendering will be significantly slower."
+        }
+    };
+    match (&assessment.profile.name, assessment.profile.vram_mb) {
+        (Some(name), vram) if vram > 0 => format!("{base}\n\nDetected GPU: {name} ({:.1} GB VRAM)", vram as f64 / 1024.0),
+        (Some(name), _) => format!("{base}\n\nDetected GPU: {name}"),
+        (None, _) => base.to_string(),
     }
+}
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = it::SPACE_SM;
-        ui.label(egui::RichText::new(tl!("Editing Skill Recipes")).font(it::font_value_semibold()).color(it::TEXT_PRIMARY));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = it::SPACE_XS;
-            if it::ghost_button_sized(
-                ui,
-                &mut app.auto,
-                "ai.allInOne.reloadSkills",
-                tl!("Reload"),
-                Some(tl!("Reload custom recipes from skills folder")),
-                None,
-                24.0,
-                true,
-            ) {
-                app.ui.ai_tools.cached_skill_recipes = filmcraft_engine::all_in_one::load_all_skill_recipes();
-                app.ui.ai_tools.skill_recipes_loaded = true;
-            }
-            if it::ghost_button_sized(
-                ui,
-                &mut app.auto,
-                "ai.allInOne.openSkills",
-                tl!("Skills Folder"),
-                Some(tl!("Open %AppData%\\Orpheus\\skills\\")),
-                None,
-                24.0,
-                true,
-            ) {
-                open_skills_folder_in_os();
-            }
+fn style_card_visuals(style: VideoStylePreset) -> (Icon, Color32, Option<Color32>) {
+    match style {
+        VideoStylePreset::CinematicMoody => (Icon::Film, it::STYLE_AMBER, None),
+        VideoStylePreset::DocumentaryDramatic => (Icon::Camera, it::STYLE_CRIMSON, None),
+        VideoStylePreset::CyberNeon => (Icon::Fx, it::STYLE_CYAN, Some(it::STYLE_VIOLET)),
+        VideoStylePreset::EerieMist => (Icon::Eye, it::STYLE_EMERALD, None),
+        VideoStylePreset::ActionDynamic => (Icon::Adjust, it::STYLE_ORANGE, None),
+        VideoStylePreset::SubtleMotionI2v => (Icon::Play, it::STYLE_SAPPHIRE, None),
+    }
+}
+
+fn current_video_gen_params(ai: &AiToolsState) -> VideoGenParams {
+    let (width, height) = ai.video_gen_resolution.dimensions();
+    let seed = ai.video_gen_seed.trim().parse::<u64>().unwrap_or(42);
+    let steps = (ai.video_gen_steps.round() as u32).clamp(MIN_STEPS, MAX_STEPS);
+    VideoGenParams {
+        mode: ai.video_gen_mode,
+        prompt: ai.video_gen_prompt.clone(),
+        negative_prompt: ai.video_gen_negative_prompt.clone(),
+        width,
+        height,
+        frames: ai.video_gen_duration.frames(),
+        steps,
+        seed,
+        reference_image: ai.video_gen_reference_image.clone(),
+        style_preset: ai.video_gen_style,
+        camera: ai.video_gen_camera,
+    }
+}
+
+fn random_video_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let raw = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    raw % 1_000_000_000
+}
+
+fn load_video_gen_preview_texture(app: &FilmcraftApp, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let key = egui::Id::unique(("ai-video-gen-thumb", path));
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
+        return cached;
+    }
+    let tex = app
+        .session
+        .media
+        .open_file(path, &*app.session.services)
+        .ok()
+        .and_then(|src| {
+            let t = filmcraft_time::Tick(src.info().duration.0 / 4);
+            let f = src.video_frame(filmcraft_media::FrameRequest { time: t, scale: 0.25 }).ok()?;
+            let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.to_rgba8());
+            Some(ctx.load_texture(format!("ai-video-gen-thumb-{path}"), img, egui::TextureOptions::LINEAR))
+        })
+        .or_else(|| {
+            let bytes = std::fs::read(path).ok()?;
+            let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            let (w, h) = (decoded.width() as usize, decoded.height() as usize);
+            let img = egui::ColorImage::from_rgba_unmultiplied([w, h], decoded.as_raw());
+            Some(ctx.load_texture(format!("ai-video-gen-thumb-{path}"), img, egui::TextureOptions::LINEAR))
         });
-    });
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
 
-    let recipes = app.ui.ai_tools.cached_skill_recipes.clone();
-    let cols = if inner_w >= 260.0 { 2usize } else { 1usize };
-    let tile_w = ((inner_w - (cols.saturating_sub(1) as f32) * it::SPACE_SM) / cols as f32).max(96.0);
+fn draw_thumbnail_box(app: &FilmcraftApp, ui: &mut egui::Ui, path: &str, max_w: f32, max_h: f32) {
+    let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    egui::Frame::new()
+        .fill(it::BG_CONTROL_ACTIVE)
+        .stroke(Stroke::new(1.0, it::BORDER))
+        .corner_radius(CornerRadius::same(it::RADIUS_CONTROL))
+        .inner_margin(Margin::same(it::SPACE_SM as i8))
+        .show(ui, |ui| {
+            let inner_w = (max_w - it::SPACE_MD * 2.0).max(60.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            if let Some(tex) = load_video_gen_preview_texture(app, ui.ctx(), path) {
+                let sz = tex.size_vec2();
+                let aspect = if sz.y > 0.0 { sz.x / sz.y } else { 16.0 / 9.0 };
+                let fit_w = inner_w.min(max_h * aspect);
+                let fit_h = (fit_w / aspect).min(max_h);
+                ui.add(egui::Image::new((tex.id(), vec2(fit_w.max(32.0), fit_h.max(24.0)))).corner_radius(CornerRadius::same(4)));
+                ui.add_space(it::SPACE_XS);
+            }
+            ui.add(egui::Label::new(egui::RichText::new(name).font(it::font_caption()).color(it::TEXT_MUTED)).truncate()).on_hover_text(path);
+        });
+}
 
-    for row in recipes.chunks(cols) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = it::SPACE_SM;
-            for recipe in row {
-                let selected = app.ui.ai_tools.selected_skill_recipe_id.as_deref() == Some(recipe.id.as_str());
-                let badge = if recipe.is_custom { " · Custom" } else { "" };
-                let title_txt = format!("{}{badge}", recipe.name);
-                let sub_txt = recipe_compact_subtitle(recipe);
-                let auto_id = format!("ai.allInOne.recipe.{}", recipe.id);
-                if it::recipe_tile(ui, &mut app.auto, &auto_id, tile_w, &title_txt, &sub_txt, selected) {
-                    if selected {
-                        app.ui.ai_tools.selected_skill_recipe_id = None;
-                    } else {
-                        app.ui.ai_tools.selected_skill_recipe_id = Some(recipe.id.clone());
+fn draw_studio_card(ui: &mut egui::Ui, accent_border: Option<Color32>, body: impl FnOnce(&mut egui::Ui, f32)) {
+    let outer_w = ui.available_width().max(160.0);
+    let inner_w = (outer_w - it::SPACE_MD * 2.0).max(120.0);
+    let border = accent_border.unwrap_or(it::BORDER);
+
+    egui::Frame::new()
+        .fill(it::STUDIO_CARD_BG)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(it::RADIUS_CARD))
+        .inner_margin(Margin::same(it::SPACE_MD as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, it::SPACE_SM);
+            body(ui, inner_w);
+        });
+    ui.add_space(it::SPACE_SM + 2.0);
+}
+
+fn draw_video_gen_status_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, assessment: &HardwareAssessment) -> bool {
+    let rt_status = ai_video_gen::current_status(&app.session);
+    let installed = ai_video_gen::is_dry_run_env()
+        || matches!(rt_status, VideoGenStatus::Ready | VideoGenStatus::Generating { .. })
+        || ai_video_gen::is_runtime_installed();
+    let (pill_label, pill_fg, pill_fill) = video_gen_compat_pill(assessment.compatibility);
+    let dl_prog = active_job_progress(app, app.ui.ai_tools.video_gen_download_job);
+
+    draw_studio_card(ui, Some(it::MIDNIGHT_BORDER), |ui, inner_w| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, it::SPACE_XS);
+
+            // Left: Icon badge + AI Video Studio title + compact readiness pill
+            let badge_r = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover()).0;
+            it::paint_rounded_gradient(ui.painter(), badge_r, 6.0, it::MIDNIGHT_LEFT, it::MIDNIGHT_RIGHT);
+            ui.painter().rect_stroke(badge_r, CornerRadius::same(6), Stroke::new(1.0, it::MIDNIGHT_BORDER_HOVER), StrokeKind::Inside);
+            crate::icons::paint(ui.painter(), Rect::from_center_size(badge_r.center(), vec2(13.0, 13.0)), Icon::Film, it::MIDNIGHT_IDLE_TEXT);
+
+            ui.label(egui::RichText::new(tl!("AI Video Studio")).font(it::font_section_title()).color(it::TEXT_PRIMARY));
+
+            let dot_pill = format!("● {pill_label}");
+            let compat_tip = video_gen_compat_tooltip(assessment);
+            let pill_r = it::colored_pill(ui, &dot_pill, pill_fg, pill_fill, Some(&compat_tip));
+            app.auto.add("ai.videoGen.hardwareBadge", pill_r.rect, pill_label);
+
+            // Right: Ready glowing pill or compact Download Engine button
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if dl_prog.is_some() {
+                    let pct = dl_prog.as_ref().map_or(0, |p| (p.fraction().clamp(0.0, 1.0) * 100.0).round() as u32);
+                    let dl_tag = format!("Downloading {pct}%");
+                    it::colored_pill(ui, &dl_tag, it::MIDNIGHT_GLOW, it::tint(it::MIDNIGHT_GLOW, 34), None);
+                } else if installed {
+                    let ready_r = it::colored_pill(
+                        ui,
+                        "● Ready",
+                        it::STYLE_EMERALD,
+                        it::tint(it::STYLE_EMERALD, 36),
+                        Some("AI Video Studio engine is installed and ready offline. Click to open the storage folder."),
+                    );
+                    ui.painter().rect_stroke(
+                        ready_r.rect.expand(1.0),
+                        CornerRadius::same(it::RADIUS_PILL),
+                        Stroke::new(1.0, it::tint(it::STYLE_EMERALD, 65)),
+                        StrokeKind::Inside,
+                    );
+                    app.auto.add("ai.videoGen.modelStatus", ready_r.rect, "Ready");
+                    if ready_r.interact(Sense::click()).clicked()
+                        && let Some(dir) = ai_video_gen::ai_video_dir()
+                    {
+                        open_dir_in_os(&dir);
+                    }
+                } else {
+                    let btn_w = (inner_w * 0.50).clamp(142.0, 178.0);
+                    let clicked = it::ghost_button_sized(
+                        ui,
+                        &mut app.auto,
+                        "ai.videoGen.download",
+                        "Download Engine (~12.4 GB)",
+                        Some("Downloads Wan 2.2 TI2V-5B + built-in Turbo, Camera & Cinematic LoRA skills into %LOCALAPPDATA%\\Orpheus\\ai-video\\"),
+                        Some(btn_w),
+                        24.0,
+                        true,
+                    );
+                    if clicked {
+                        let ctx = ui.ctx().clone();
+                        let _ = crate::menus::invoke(app, &ctx, "ai.videoGenDownload", json!({}));
                     }
                 }
-            }
+            });
         });
-    }
 
-    let active = app.ui.ai_tools.selected_skill_recipe_id.as_deref().and_then(|id| recipes.into_iter().find(|r| r.id == id));
-
-    if let Some(ref recipe) = active {
-        ui.add_space(it::SPACE_XS);
-        let guard_title = format!("Active Guardrails · {}", recipe.name);
-        let rows: Vec<(String, String)> = recipe.guardrail_lines().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        if it::guardrails_table(ui, &mut app.auto, &guard_title, "ai.allInOne.clearRecipe", tl!("Clear"), &rows) {
-            app.ui.ai_tools.selected_skill_recipe_id = None;
+        if let Some(ref prog) = dl_prog {
+            let done_gb = prog.done.load(Ordering::Relaxed) as f64 / 1_073_741_824.0;
+            let total_gb = prog.total.load(Ordering::Relaxed).max(1) as f64 / 1_073_741_824.0;
+            let stage = match &rt_status {
+                VideoGenStatus::Downloading { stage, .. } if !stage.is_empty() => stage.clone(),
+                _ => nonblocking_progress_status(prog, tl!("Downloading video engine…")),
+            };
+            let label = format!("{stage} ({done_gb:.2}/{total_gb:.1} GB)");
+            it::job_progress_bar(ui, &mut app.auto, prog.fraction(), &label, prog, "ai.videoGen.downloadCancel", tl!("Cancel"));
         }
-    }
 
-    active
+        if let Some(ref err) = app.ui.ai_tools.video_gen_error {
+            ui.add(egui::Label::new(egui::RichText::new(err).font(it::font_caption()).color(it::CORAL_RED)).wrap());
+        } else if let VideoGenStatus::Error(ref err) = rt_status {
+            ui.add(egui::Label::new(egui::RichText::new(err).font(it::font_caption()).color(it::CORAL_RED)).wrap());
+        }
+    });
+
+    installed
 }
 
-fn draw_all_in_one_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, scroll_h: f32) {
-    let start_y = ui.cursor().min.y;
-    let spec = SectionCardSpec {
-        id: "allInOne",
-        title: tl!("Orpheus All-In-One"),
-        badge: Some((tl!("BETA, Not Recommended"), false)),
-        help_id: "ai.help.allInOne",
-        help_tooltip: tl!("Pick a deterministic Editing Skill Recipe or describe edits in plain text. Needs a selected recipe, prompt, or attached files."),
-        collapsible: false,
-        default_open: true,
-    };
+fn draw_video_gen_mode_and_reference(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let total_w = ui.available_width().max(140.0);
+    let mode_opts = [
+        SegmentOption::new(VideoGenMode::TextToVideo, "ai.videoGen.mode.t2v", tl!("Create from Text")),
+        SegmentOption::new(VideoGenMode::ImageToVideo, "ai.videoGen.mode.i2v", tl!("Animate Image")),
+    ];
+    if it::segmented(ui, &mut app.auto, total_w, &mut app.ui.ai_tools.video_gen_mode, &mode_opts)
+        && app.ui.ai_tools.video_gen_mode == VideoGenMode::ImageToVideo
+        && app.ui.ai_tools.video_gen_style == VideoStylePreset::CinematicMoody
+    {
+        app.ui.ai_tools.video_gen_style = VideoStylePreset::SubtleMotionI2v;
+    }
+    ui.add_space(it::SPACE_SM + 2.0);
 
-    draw_card(app, ui, &spec, |app, ui, inner_w| {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(tl!("(BETA, Not Recommended) — experimental multi-step assistant. For best reliability, use the dedicated Audio & Text or Video & Visuals tools."))
-                    .font(it::font_caption())
-                    .color(it::TEXT_DIM),
-            )
-            .wrap(),
-        );
-        ui.add_space(it::SPACE_XS);
-        let active_recipe = draw_skill_recipes_section(app, ui, inner_w);
+    if app.ui.ai_tools.video_gen_mode != VideoGenMode::ImageToVideo {
+        return;
+    }
 
-        ui.add_space(it::SPACE_XS);
-        it::inline_divider(ui);
-        ui.add_space(it::SPACE_XS);
+    let outer_w = ui.available_width().max(160.0);
+    let inner_w = (outer_w - it::SPACE_MD * 2.0).max(120.0);
+    let frame_resp = egui::Frame::new()
+        .fill(it::STUDIO_ELEVATED_BG)
+        .corner_radius(CornerRadius::same(it::RADIUS_CARD))
+        .inner_margin(Margin::same(it::SPACE_MD as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, it::SPACE_SM);
 
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(if active_recipe.is_some() {
-                    "Optional prompt override or extra instructions (English / Bulgarian):"
-                } else {
-                    "Or describe your timeline edits in English or Bulgarian (subtitles, titles, cuts, speed, effects, audio):"
-                })
-                .font(it::font_caption())
-                .color(it::TEXT_MUTED),
-            )
-            .wrap(),
-        );
-
-        // Let the prompt box grow cleanly with available vertical space while keeping controls + Apply button anchored.
-        let used_h = (ui.cursor().min.y - start_y).max(0.0);
-        let footer_reserve = 220.0;
-        let prompt_h = (scroll_h - used_h - footer_reserve).clamp(76.0, 220.0);
-        let prompt_resp = it::multiline_input(
-            ui,
-            &mut app.ui.ai_tools.all_in_one_prompt,
-            "e.g. Add title \"Episode 1\", fade transitions, or Bulgarian subtitles",
-            inner_w,
-            prompt_h,
-        );
-        app.auto.add("ai.allInOne.prompt", prompt_resp.rect, tl!("Prompt"));
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = it::SPACE_SM;
-            if it::ghost_button(ui, &mut app.auto, "ai.allInOne.attach", tl!("Attach Files…"), None) {
-                let exts = ["png", "jpg", "jpeg", "webp", "mp4", "mov", "mkv", "wav", "mp3"].into_iter().map(str::to_string).collect();
-                let _ = app.pick(crate::native_dialogs::FileDialog::OpenFiles { exts }, |app, paths| {
-                    for path in paths {
-                        if !app.ui.ai_tools.all_in_one_attachments.contains(&path) && app.ui.ai_tools.all_in_one_attachments.len() < 16 {
-                            app.ui.ai_tools.all_in_one_attachments.push(path);
-                        }
-                    }
-                    Ok(serde_json::Value::Null)
+            if let Some(ref ref_path) = app.ui.ai_tools.video_gen_reference_image.clone() {
+                draw_thumbnail_box(app, ui, ref_path, inner_w, 120.0);
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(tl!("Choose a starting frame or photo to animate"))
+                            .font(it::font_caption())
+                            .color(it::TEXT_MUTED),
+                    );
                 });
             }
-            if !app.ui.ai_tools.all_in_one_attachments.is_empty()
-                && it::ghost_button(ui, &mut app.auto, "ai.allInOne.clearAttach", tl!("Clear"), None)
-            {
-                app.ui.ai_tools.all_in_one_attachments.clear();
+
+            let has_seq = app.session.active_sequence().is_some();
+            let has_ref = app.ui.ai_tools.video_gen_reference_image.is_some();
+            let clear_w = if has_ref { 28.0 + it::SPACE_SM } else { 0.0 };
+            let btn_w = ((inner_w - it::SPACE_SM - clear_w) * 0.5).max(70.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = it::SPACE_SM;
+                if it::ghost_button_sized(
+                    ui,
+                    &mut app.auto,
+                    "ai.videoGen.capturePlayhead",
+                    tl!("Capture Frame"),
+                    Some(if has_seq {
+                        tl!("Capture the current timeline playhead frame to animate")
+                    } else {
+                        tl!("Open a sequence first")
+                    }),
+                    Some(btn_w),
+                    it::CONTROL_H,
+                    has_seq,
+                ) {
+                    let ctx = ui.ctx().clone();
+                    let _ = crate::menus::invoke(app, &ctx, "ai.videoGenCapturePlayhead", json!({}));
+                }
+
+                if it::ghost_button_sized(
+                    ui,
+                    &mut app.auto,
+                    "ai.videoGen.browseImage",
+                    tl!("Upload Photo"),
+                    Some(tl!("Pick a photo from your computer to animate")),
+                    Some(btn_w),
+                    it::CONTROL_H,
+                    true,
+                ) {
+                    let exts = ["png", "jpg", "jpeg", "webp", "bmp"].into_iter().map(str::to_string).collect();
+                    let _ = app.pick(crate::native_dialogs::FileDialog::OpenFiles { exts }, |app, paths| {
+                        if let Some(path) = paths.into_iter().next() {
+                            app.ui.ai_tools.video_gen_reference_image = Some(path);
+                        }
+                        Ok(serde_json::Value::Null)
+                    });
+                }
+
+                if has_ref
+                    && it::ghost_button_sized(ui, &mut app.auto, "ai.videoGen.clearRef", "×", Some(tl!("Clear photo")), Some(28.0), it::CONTROL_H, true)
+                {
+                    app.ui.ai_tools.video_gen_reference_image = None;
+                }
+            });
+        });
+
+    it::paint_dashed_border(ui.painter(), frame_resp.response.rect, it::MIDNIGHT_BORDER_HOVER);
+    ui.add_space(it::SPACE_SM + 2.0);
+}
+
+fn quick_refine_category(dim: ClarifyingDimension) -> (&'static str, Color32) {
+    match dim {
+        ClarifyingDimension::CameraMotion => ("Camera", it::STYLE_SLATE_BLUE),
+        ClarifyingDimension::Lighting => ("Lighting", it::STYLE_DEEP_INDIGO),
+        ClarifyingDimension::Pacing => ("Pace", it::STYLE_TWILIGHT_VIOLET),
+    }
+}
+
+fn draw_video_gen_quick_refine(app: &mut FilmcraftApp, ui: &mut egui::Ui, inner_w: f32) {
+    let questions = ai_video_gen::detect_missing_dimensions(&app.ui.ai_tools.video_gen_prompt, app.ui.ai_tools.video_gen_mode);
+    if questions.is_empty() {
+        return;
+    }
+
+    let toggle_label = format!("Quick Refine ({} suggestions)", questions.len());
+    it::collapsible_toggle_row(ui, &mut app.auto, "ai.videoGen.toggleClarify", &toggle_label, &mut app.ui.ai_tools.video_gen_show_clarifications);
+    if !app.ui.ai_tools.video_gen_show_clarifications {
+        return;
+    }
+
+    let box_inner_w = (inner_w - it::SPACE_MD * 2.0).max(80.0);
+    egui::Frame::new()
+        .fill(it::tint(it::MIDNIGHT_LEFT, 165))
+        .stroke(Stroke::new(1.0, it::MIDNIGHT_BORDER))
+        .corner_radius(CornerRadius::same(it::RADIUS_CARD))
+        .inner_margin(Margin::same(it::SPACE_SM as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(box_inner_w);
+            ui.set_max_width(box_inner_w);
+            ui.spacing_mut().item_spacing = vec2(it::SPACE_XS, it::SPACE_XS);
+
+            for (q_idx, q) in questions.iter().enumerate() {
+                let (cat_label, accent) = quick_refine_category(q.dimension);
+                ui.label(egui::RichText::new(cat_label).font(it::font_caption()).color(it::brighten(accent, 0.35)));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(it::SPACE_XS, it::SPACE_XS);
+                    for (c_idx, chip) in q.chips.iter().enumerate() {
+                        let cid = format!("ai.videoGen.clarify.{q_idx}.{c_idx}");
+                        if it::tinted_chip(ui, &mut app.auto, &cid, &chip.label, accent) {
+                            app.ui.ai_tools.video_gen_prompt = ai_video_gen::apply_clarifying_chip(&app.ui.ai_tools.video_gen_prompt, &chip.phrase);
+                        }
+                    }
+                });
+            }
+        });
+}
+
+fn draw_video_gen_prompt_section(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let placeholder = match app.ui.ai_tools.video_gen_mode {
+        VideoGenMode::TextToVideo => "Describe what you want to see... e.g. A black cat walking down a rainy neon street at night",
+        VideoGenMode::ImageToVideo => "Describe how the photo should move... e.g. Gentle wind swaying hair with a slow zoom-in",
+    };
+
+    draw_studio_card(ui, None, |ui, inner_w| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tl!("Your Idea")).font(it::font_value_semibold()).color(it::TEXT_PRIMARY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let refine_spec = it::GradientButtonSpec {
+                    id: "ai.videoGen.enhancePrompt",
+                    icon: Some(Icon::Adjust),
+                    text: tl!("Refine Prompt"),
+                    left: it::MIDNIGHT_LEFT,
+                    right: it::MIDNIGHT_RIGHT,
+                    border: Some(it::MIDNIGHT_BORDER_HOVER),
+                    glow: Some(it::MIDNIGHT_GLOW),
+                    width: Some(122.0),
+                    height: 26.0,
+                    enabled: true,
+                    tooltip: Some("Refines your description with structured lighting, camera movement, and quick-refine chips"),
+                };
+                if it::gradient_button(ui, &mut app.auto, &refine_spec) {
+                    let llm_url = app.ui.ai_tools.all_in_one_ollama_url.trim();
+                    let llm_opt = (!llm_url.is_empty()).then_some(llm_url);
+                    let res = ai_video_gen::enhance_video_prompt_with_llm_and_camera(
+                        &app.ui.ai_tools.video_gen_prompt,
+                        app.ui.ai_tools.video_gen_style,
+                        app.ui.ai_tools.video_gen_mode,
+                        app.ui.ai_tools.video_gen_camera,
+                        llm_opt,
+                    );
+                    app.ui.ai_tools.video_gen_prompt = res.enhanced_prompt;
+                    app.ui.ai_tools.video_gen_negative_prompt = res.negative_prompt;
+                    app.ui.ai_tools.video_gen_show_clarifications = true;
+                }
+            });
+        });
+
+        let prompt_resp = it::multiline_input(ui, &mut app.ui.ai_tools.video_gen_prompt, placeholder, inner_w, 86.0);
+        app.auto.add("ai.videoGen.prompt", prompt_resp.rect, tl!("Prompt"));
+
+        draw_video_gen_quick_refine(app, ui, inner_w);
+    });
+}
+
+fn draw_video_gen_style_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    draw_studio_card(ui, None, |ui, inner_w| {
+        ui.label(egui::RichText::new(tl!("Style & Effects")).font(it::font_value_semibold()).color(it::TEXT_PRIMARY));
+
+        let tile_w = ((inner_w - it::SPACE_SM) * 0.5).max(108.0);
+        for pair in VideoStylePreset::ALL.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = it::SPACE_SM;
+                for &style in pair {
+                    let (icon, accent, secondary) = style_card_visuals(style);
+                    let auto_id = format!("ai.videoGen.style.{}", style.as_id());
+                    let spec = it::StyleCardSpec {
+                        auto_id: &auto_id,
+                        title: style.label(),
+                        subtitle: style.subtitle(),
+                        icon,
+                        accent,
+                        secondary_accent: secondary,
+                        selected: app.ui.ai_tools.video_gen_style == style,
+                        width: tile_w,
+                    };
+                    if it::style_effect_card(ui, &mut app.auto, &spec) {
+                        app.ui.ai_tools.video_gen_style = style;
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn draw_video_gen_format_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    draw_studio_card(ui, None, |ui, _inner_w| {
+        let resolution_choices = [
+            (VideoResolutionPreset::Wide832x480, VideoResolutionPreset::Wide832x480.label()),
+            (VideoResolutionPreset::Vertical480x832, VideoResolutionPreset::Vertical480x832.label()),
+            (VideoResolutionPreset::Sd720x480, VideoResolutionPreset::Sd720x480.label()),
+            (VideoResolutionPreset::Hd1280x720, VideoResolutionPreset::Hd1280x720.label()),
+        ];
+        it::combo_row(
+            ui,
+            &mut app.auto,
+            "ai-video-gen-resolution",
+            "ai.videoGen.resolution",
+            tl!("Resolution"),
+            &resolution_choices,
+            &mut app.ui.ai_tools.video_gen_resolution,
+        );
+
+        let dur_opts = [
+            SegmentOption::new(VideoDurationPreset::Sec3, "ai.videoGen.dur.3s", "3 sec"),
+            SegmentOption::new(VideoDurationPreset::Sec5, "ai.videoGen.dur.5s", "5 sec"),
+        ];
+        it::setting_row(ui, tl!("Duration"), |ui, ctrl_w| {
+            it::segmented(ui, &mut app.auto, ctrl_w, &mut app.ui.ai_tools.video_gen_duration, &dur_opts);
+        });
+
+        let mut quality = VideoQualityPreset::from_steps(app.ui.ai_tools.video_gen_steps);
+        let quality_opts = [
+            SegmentOption::new(VideoQualityPreset::Fast, "ai.videoGen.quality.fast", "Fast"),
+            SegmentOption::new(VideoQualityPreset::Balanced, "ai.videoGen.quality.balanced", "Balanced"),
+            SegmentOption::new(VideoQualityPreset::HighDetail, "ai.videoGen.quality.high", "High Detail"),
+        ];
+        it::setting_row(ui, tl!("Quality"), |ui, ctrl_w| {
+            if it::segmented(ui, &mut app.auto, ctrl_w, &mut quality, &quality_opts) {
+                app.ui.ai_tools.video_gen_steps = quality.steps();
             }
         });
 
-        if !app.ui.ai_tools.all_in_one_attachments.is_empty() {
-            let mut remove_idx: Option<usize> = None;
-            for (idx, path) in app.ui.ai_tools.all_in_one_attachments.iter().enumerate() {
-                let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
-                ui.horizontal(|ui| {
-                    let lbl_w = (inner_w - 32.0).max(40.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(lbl_w, 24.0), Sense::hover());
-                    let g = it::layout_truncated(ui.painter(), name, it::font_caption(), it::TEXT_PRIMARY, lbl_w);
-                    ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, it::TEXT_PRIMARY);
-                    let rm_id = format!("ai.allInOne.attachRemove.{idx}");
-                    if it::ghost_button_sized(ui, &mut app.auto, &rm_id, "×", None, Some(24.0), 24.0, true) {
-                        remove_idx = Some(idx);
-                    }
-                });
-            }
-            if let Some(i) = remove_idx {
-                app.ui.ai_tools.all_in_one_attachments.remove(i);
-            }
+        let camera_choices = [
+            (VideoCameraPreset::Auto, VideoCameraPreset::Auto.label()),
+            (VideoCameraPreset::SlowPushIn, VideoCameraPreset::SlowPushIn.label()),
+            (VideoCameraPreset::DroneOrbit, VideoCameraPreset::DroneOrbit.label()),
+            (VideoCameraPreset::FpvFlyThrough, VideoCameraPreset::FpvFlyThrough.label()),
+            (VideoCameraPreset::CrashZoom, VideoCameraPreset::CrashZoom.label()),
+            (VideoCameraPreset::Handheld, VideoCameraPreset::Handheld.label()),
+            (VideoCameraPreset::StaticTripod, VideoCameraPreset::StaticTripod.label()),
+        ];
+        it::combo_row(
+            ui,
+            &mut app.auto,
+            "ai-video-gen-camera",
+            "ai.videoGen.camera",
+            tl!("Camera"),
+            &camera_choices,
+            &mut app.ui.ai_tools.video_gen_camera,
+        );
+    });
+}
+
+fn draw_video_gen_hero_and_output(app: &mut FilmcraftApp, ui: &mut egui::Ui, assessment: &HardwareAssessment, installed: bool) {
+    let params = current_video_gen_params(&app.ui.ai_tools);
+    let est = ai_video_gen::estimate_render_time(&assessment.profile, &params);
+    let eta_badge = ai_video_gen::format_render_time(est);
+
+    if let Some(prog) = active_job_progress(app, app.ui.ai_tools.video_gen_generate_job) {
+        let shown = nonblocking_progress_status(&prog, tl!("Creating your video…"));
+        it::animated_gradient_progress_card(ui, &mut app.auto, prog.fraction(), &shown, &prog, "ai.videoGen.cancel", tl!("Cancel"));
+    } else {
+        let backend_ready = installed || (app.ui.ai_tools.video_gen_use_custom_endpoint && !app.ui.ai_tools.video_gen_custom_endpoint.trim().is_empty());
+        let input_ready = match params.mode {
+            VideoGenMode::TextToVideo => !params.prompt.trim().is_empty(),
+            VideoGenMode::ImageToVideo => params.reference_image.is_some(),
+        };
+        let ready = backend_ready && input_ready && app.ui.ai_tools.video_gen_download_job.is_none();
+        let locked = !backend_ready;
+        let tip = if locked {
+            Some("Download the ~12.4 GB AI Video Studio engine above first, or connect a custom server in Advanced Settings")
+        } else if !input_ready {
+            Some(match params.mode {
+                VideoGenMode::TextToVideo => "Describe what you want to see in Your Idea first",
+                VideoGenMode::ImageToVideo => "Capture a frame or upload a photo first",
+            })
+        } else {
+            None
+        };
+
+        let cta = it::HeroCtaSpec {
+            id: "ai.videoGen.generate",
+            eta_auto_id: "ai.videoGen.estimatedTime",
+            icon: Some(if locked { Icon::Lock } else { Icon::Film }),
+            label: if locked { tl!("Download Engine to Generate") } else { tl!("Generate Video") },
+            eta_badge: &eta_badge,
+            enabled: ready,
+            locked,
+            disabled_tip: tip,
+        };
+        if it::hero_generate_cta(ui, &mut app.auto, &cta) {
+            let ctx = ui.ctx().clone();
+            let payload = json!({
+                "mode": params.mode.as_id(),
+                "prompt": params.prompt,
+                "negativePrompt": params.negative_prompt,
+                "resolution": app.ui.ai_tools.video_gen_resolution.as_id(),
+                "width": params.width,
+                "height": params.height,
+                "durationSec": app.ui.ai_tools.video_gen_duration.seconds(),
+                "frames": params.frames,
+                "steps": params.steps,
+                "seed": params.seed,
+                "referenceImage": params.reference_image,
+                "stylePreset": params.style_preset.as_id(),
+                "camera": params.camera.as_id(),
+                "useCustomEndpoint": app.ui.ai_tools.video_gen_use_custom_endpoint,
+                "customEndpoint": app.ui.ai_tools.video_gen_custom_endpoint,
+            });
+            let _ = crate::menus::invoke(app, &ctx, "ai.videoGenGenerate", payload);
         }
+    }
+
+    ui.add_space(it::SPACE_SM + 2.0);
+
+    let output_path = app
+        .ui
+        .ai_tools
+        .video_gen_last_output
+        .clone()
+        .or_else(|| app.session.ai_video_gen_state.lock().unwrap_or_else(PoisonError::into_inner).last_output_path.clone());
+    if let Some(out_path) = output_path {
+        draw_studio_card(ui, Some(it::tint(it::STYLE_EMERALD, 110)), |ui, inner_w| {
+            ui.label(egui::RichText::new(tl!("Generated Clip Ready")).font(it::font_value_semibold()).color(it::STYLE_EMERALD));
+            draw_thumbnail_box(app, ui, &out_path, inner_w, 136.0);
+            let has_seq = app.session.active_sequence().is_some();
+            let add_spec = it::GradientButtonSpec {
+                id: "ai.videoGen.insertAtPlayhead",
+                icon: Some(Icon::Insert),
+                text: tl!("Add to Timeline"),
+                left: it::STYLE_EMERALD,
+                right: it::STYLE_EMERALD_DEEP,
+                border: Some(it::tint(it::STYLE_EMERALD, 160)),
+                glow: Some(it::STYLE_EMERALD),
+                width: Some(inner_w),
+                height: it::PRIMARY_BTN_H,
+                enabled: has_seq,
+                tooltip: if has_seq { Some("Insert generated clip at the current playhead") } else { Some(tl!("Open a sequence first")) },
+            };
+            if it::gradient_button(ui, &mut app.auto, &add_spec) {
+                let ctx = ui.ctx().clone();
+                let _ = crate::menus::invoke(app, &ctx, "ai.videoGenInsertAtPlayhead", json!({ "path": out_path }));
+            }
+        });
+    }
+}
+
+fn draw_video_gen_advanced_settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    draw_studio_card(ui, None, |ui, inner_w| {
+        it::collapsible_toggle_row(
+            ui,
+            &mut app.auto,
+            "ai.videoGen.toggleAdvanced",
+            tl!("Advanced Settings"),
+            &mut app.ui.ai_tools.video_gen_show_advanced,
+        );
+        if !app.ui.ai_tools.video_gen_show_advanced {
+            return;
+        }
+
+        it::inline_divider(ui);
+
+        it::setting_row(ui, tl!("Seed"), |ui, ctrl_w| {
+            let rand_w = 32.0;
+            let input_w = (ctrl_w - rand_w - it::SPACE_SM).max(60.0);
+            ui.spacing_mut().item_spacing.x = it::SPACE_SM;
+            let r = it::text_input(ui, &mut app.ui.ai_tools.video_gen_seed, "42", input_w);
+            app.auto.add("ai.videoGen.seed", r.rect, tl!("Seed"));
+            if it::ghost_button_sized(ui, &mut app.auto, "ai.videoGen.seedRandom", "🎲", Some(tl!("Randomize Seed")), Some(rand_w), it::CONTROL_H, true) {
+                app.ui.ai_tools.video_gen_seed = random_video_seed().to_string();
+            }
+        });
+
+        ui.label(egui::RichText::new(tl!("Negative Prompt")).font(it::font_caption()).color(it::TEXT_MUTED));
+        let neg_resp = it::multiline_input(
+            ui,
+            &mut app.ui.ai_tools.video_gen_negative_prompt,
+            ai_video_gen::DEFAULT_NEGATIVE_PROMPT,
+            inner_w,
+            64.0,
+        );
+        app.auto.add("ai.videoGen.negativePrompt", neg_resp.rect, tl!("Negative Prompt"));
+
+        it::inline_divider(ui);
 
         it::checkbox(
             ui,
             &mut app.auto,
-            "ai.allInOne.fetchWikimedia",
-            &mut app.ui.ai_tools.all_in_one_fetch_wikimedia,
-            tl!("Auto-Search Stock Images"),
-            Some(tl!("Fetch public-domain portraits and photos from Wikimedia Commons when building documentary scenes")),
+            "ai.videoGen.useCustomEndpoint",
+            &mut app.ui.ai_tools.video_gen_use_custom_endpoint,
+            tl!("Custom Local Server (Wan2GP / ComfyUI)"),
+            Some("Connect to an already running local Wan2GP or ComfyUI server instead of downloading the local engine"),
         );
 
-        it::setting_row(ui, tl!("Local Ollama URL (optional)"), |ui, ctrl_w| {
-            it::text_input(ui, &mut app.ui.ai_tools.all_in_one_ollama_url, "http://localhost:11434", ctrl_w);
+        let test_w = 56.0;
+        let url_w = (inner_w - test_w - it::SPACE_SM).max(80.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = it::SPACE_SM;
+            let r = it::text_input(ui, &mut app.ui.ai_tools.video_gen_custom_endpoint, ai_video_gen::DEFAULT_CUSTOM_ENDPOINT, url_w);
+            app.auto.add("ai.videoGen.customEndpoint", r.rect, tl!("Server URL"));
+            if it::ghost_button_sized(
+                ui,
+                &mut app.auto,
+                "ai.videoGen.testEndpoint",
+                tl!("Test"),
+                Some("Test local server connection"),
+                Some(test_w),
+                it::CONTROL_H,
+                true,
+            ) {
+                let url = app.ui.ai_tools.video_gen_custom_endpoint.clone();
+                match ai_video_gen::probe_custom_endpoint(&url) {
+                    Ok(msg) => app.ui.ai_tools.video_gen_endpoint_status = Some((true, msg)),
+                    Err(err) => app.ui.ai_tools.video_gen_endpoint_status = Some((false, err)),
+                }
+            }
         });
 
-        if let Some(wp) = filmcraft_engine::all_in_one::active_whisper_prompt(&app.session) {
-            draw_all_in_one_whisper_banner(app, ui, &wp, inner_w);
-            return;
-        }
-        if let Some(prog) = active_job_progress(app, app.ui.ai_tools.all_in_one_job) {
-            let shown = nonblocking_progress_status(&prog, tl!("Running Orpheus All-In-One…"));
-            it::job_progress_bar(ui, &mut app.auto, prog.fraction(), &shown, &prog, "ai.allInOne.cancel", tl!("Cancel"));
-            return;
-        }
-
-        let parsed_plan = filmcraft_engine::all_in_one::plan_from_recipe_and_prompt(
-            active_recipe.as_ref(),
-            &app.ui.ai_tools.all_in_one_prompt,
-            app.ui.ai_tools.all_in_one_attachments.len(),
-        );
-        let needs_reframe_model = parsed_plan.run_auto_reframe;
-        let reframe_model_ready = if needs_reframe_model {
-            let status = subtitles::status();
-            draw_onnx_model_gate_card(
-                app,
-                ui,
-                &status,
-                &OnnxGateSpec {
-                    id_prefix: "ai.allInOne.reframe",
-                    model_name: "YOLO11n Subject Tracker",
-                    size_label: "~6 MB",
-                    download_arg: "yolo11n",
-                    kinds: &[filmcraft_engine::ai_models::AiModelKind::Yolo11n],
-                },
-            )
-        } else {
-            true
-        };
-
-        let has_input = active_recipe.is_some()
-            || !app.ui.ai_tools.all_in_one_prompt.trim().is_empty()
-            || !app.ui.ai_tools.all_in_one_attachments.is_empty();
-        let ready = has_input && reframe_model_ready;
-        let tip = if !reframe_model_ready {
-            Some(tl!("Download required model first"))
-        } else if !has_input {
-            Some(tl!("Select a skill recipe, enter a prompt, or attach files first"))
-        } else {
-            None
-        };
-        let btn_label = match &active_recipe {
-            Some(r) => format!("Apply: {}", r.name),
-            None => tl!("Generate & Apply").to_string(),
-        };
-        ui.add_space(it::SPACE_XS);
-        if it::primary_button(ui, &mut app.auto, "ai.allInOne.run", Icon::Sparkle, &btn_label, ready, tip) {
-            let ctx = ui.ctx().clone();
-            let mut payload = json!({
-                "prompt": app.ui.ai_tools.all_in_one_prompt,
-                "attachments": app.ui.ai_tools.all_in_one_attachments,
-                "fetchWikimedia": app.ui.ai_tools.all_in_one_fetch_wikimedia,
-                "ollamaUrl": app.ui.ai_tools.all_in_one_ollama_url,
-            });
-            if let Some(ref recipe) = active_recipe {
-                payload["recipeId"] = json!(recipe.id);
-                payload["recipe"] = serde_json::to_value(recipe).unwrap_or(serde_json::Value::Null);
-            }
-            let _ = crate::menus::invoke(app, &ctx, "ai.allInOne", payload);
-        }
-
-        if let Some(ref rep) = app.session.all_in_one_report {
-            let joined = rep.steps_applied.join(" · ");
-            it::status_row(ui, &mut app.auto, None, true, &joined, None, None);
+        if let Some((ok, ref msg)) = app.ui.ai_tools.video_gen_endpoint_status {
+            let col = if ok { it::STYLE_EMERALD } else { it::CORAL_RED };
+            ui.add(egui::Label::new(egui::RichText::new(msg).font(it::font_caption()).color(col)).wrap());
         }
     });
 }
 
-fn draw_all_in_one_whisper_banner(app: &mut FilmcraftApp, ui: &mut egui::Ui, wp: &filmcraft_engine::all_in_one::WhisperModelPromptState, card_inner_w: f32) {
-    let border = if wp.downloading { it::ACCENT_HOVER } else { it::WARNING };
-    let features = if wp.requested_features.is_empty() { "Speech AI".to_string() } else { wp.requested_features.join(", ") };
-    let mut trigger_choice: Option<&'static str> = None;
-    let banner_inner_w = (card_inner_w - it::SPACE_MD * 2.0).max(80.0);
-
-    egui::Frame::new()
-        .fill(it::BG_CONTROL_ACTIVE)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(it::RADIUS_CONTROL))
-        .inner_margin(Margin::same(it::SPACE_MD as i8))
-        .show(ui, |ui| {
-            ui.set_min_width(banner_inner_w);
-            ui.set_max_width(banner_inner_w);
-            ui.spacing_mut().item_spacing.y = it::SPACE_SM;
-
-            let header = if wp.downloading {
-                format!("Downloading Whisper AI ({}, ~{} MB)…", wp.model_id, wp.approx_mb)
-            } else {
-                format!("Offline Whisper AI model needed (~{} MB for {})", wp.approx_mb, wp.model_id)
-            };
-            ui.label(egui::RichText::new(header).font(it::font_value_semibold()).color(border));
-
-            let desc = if wp.downloading {
-                format!("Requested for {features}. Orpheus All-In-One will resume automatically once finished.")
-            } else {
-                format!("Requested for {features}. Download the offline speech model now, or skip Speech AI and finish the remaining steps.")
-            };
-            ui.add(egui::Label::new(egui::RichText::new(desc).font(it::font_caption()).color(it::TEXT_MUTED)).wrap());
-
-            if let Some(ref err) = wp.download_error
-                && !wp.downloading
-            {
-                ui.add(egui::Label::new(egui::RichText::new(format!("Download failed: {err}")).font(it::font_caption()).color(it::DANGER)).wrap());
-            }
-
-            if wp.downloading {
-                let clamped = if wp.download_progress.is_finite() { wp.download_progress.clamp(0.0, 1.0) } else { 0.0 };
-                let pct = (clamped * 100.0).round() as u32;
-                let txt = if wp.download_status.is_empty() { format!("Downloading… {pct}%") } else { format!("{} ({pct}%)", wp.download_status) };
-                ui.label(egui::RichText::new(txt).font(it::font_caption()).color(it::TEXT_PRIMARY));
-                let (bar_r, _) = ui.allocate_exact_size(vec2(banner_inner_w, it::PROGRESS_BAR_H), Sense::hover());
-                ui.painter().rect_filled(bar_r, CornerRadius::same(it::RADIUS_PILL), it::BG_CONTROL);
-                let fill_w = (bar_r.width() * clamped).max(it::PROGRESS_BAR_H);
-                ui.painter().rect_filled(Rect::from_min_size(bar_r.min, vec2(fill_w.min(bar_r.width()), bar_r.height())), CornerRadius::same(it::RADIUS_PILL), border);
-
-                if it::ghost_button_sized(ui, &mut app.auto, "ai.allInOne.whisperCancel", tl!("Cancel Download"), None, Some(banner_inner_w), it::CONTROL_H, true)
-                    && let Some(dl_id) = wp.download_job_id
-                    && let Some(j) = app.session.jobs.iter().find(|j| j.id == dl_id)
-                {
-                    j.progress.cancel.store(true, Ordering::Relaxed);
-                }
-            } else {
-                let dl_label = format!("Download Whisper AI (~{} MB) & Continue", wp.approx_mb);
-                if it::primary_button(ui, &mut app.auto, "ai.allInOne.whisperDownload", Icon::Import, &dl_label, true, None) {
-                    trigger_choice = Some("download");
-                }
-                if it::ghost_button_sized(
-                    ui,
-                    &mut app.auto,
-                    "ai.allInOne.whisperSkip",
-                    tl!("Continue Without Speech AI"),
-                    None,
-                    Some(banner_inner_w),
-                    it::CONTROL_H,
-                    true,
-                ) {
-                    trigger_choice = Some("skip");
-                }
-            }
-        });
-
-    if let Some(choice) = trigger_choice {
-        let ctx = ui.ctx().clone();
-        let _ = crate::menus::invoke(app, &ctx, "ai.allInOneChoice", json!({ "job": wp.job_id, "choice": choice, "model": wp.model_id }));
-    }
+fn draw_ai_video_gen_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, _status: &SubtitleStatus) {
+    let assessment = cached_video_gen_assessment(ui.ctx());
+    let installed = draw_video_gen_status_strip(app, ui, &assessment);
+    draw_video_gen_mode_and_reference(app, ui);
+    draw_video_gen_prompt_section(app, ui);
+    draw_video_gen_style_grid(app, ui);
+    draw_video_gen_format_controls(app, ui);
+    draw_video_gen_hero_and_output(app, ui, &assessment, installed);
+    draw_video_gen_advanced_settings(app, ui);
 }
 
 fn trigger_density_label(d: TriggerDensity) -> &'static str {
@@ -2561,7 +2969,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx, &app.tokens);
 
-        let tabs = [AiToolsTab::AllInOne, AiToolsTab::AudioText, AiToolsTab::VideoVisuals];
+        let tabs = [AiToolsTab::AiVideoGen, AiToolsTab::AudioText, AiToolsTab::VideoVisuals];
         let widths = [320.0_f32, 420.0_f32, 600.0_f32];
 
         for &tab in &tabs {
@@ -2579,11 +2987,12 @@ mod tests {
             }
         }
 
-        // Also render All-In-One with a selected skill recipe so Active Guardrails table renders.
-        app.ui.ai_tools.active_tab = AiToolsTab::AllInOne;
-        if let Some(first) = app.ui.ai_tools.cached_skill_recipes.first().cloned() {
-            app.ui.ai_tools.selected_skill_recipe_id = Some(first.id);
-        }
+        // Also render AI Video Studio in Animate Image mode with Quick Refine and Advanced Settings expanded.
+        app.ui.ai_tools.active_tab = AiToolsTab::AiVideoGen;
+        app.ui.ai_tools.video_gen_mode = VideoGenMode::ImageToVideo;
+        app.ui.ai_tools.video_gen_style = VideoStylePreset::CyberNeon;
+        app.ui.ai_tools.video_gen_show_clarifications = true;
+        app.ui.ai_tools.video_gen_show_advanced = true;
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 760.0))),
             ..Default::default()
@@ -2592,5 +3001,14 @@ mod tests {
             show(&mut app, ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 760.0)));
         });
         out.textures_delta.clear();
+
+        // Verify key AI Video Studio automation bindings exist across the redesigned surface.
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.hardwareBadge"));
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.style.cyberNeon"));
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.enhancePrompt" && e.label == "Refine Prompt"));
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.quality.balanced"));
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.camera"));
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.generate"));
+        assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.toggleAdvanced"));
     }
 }

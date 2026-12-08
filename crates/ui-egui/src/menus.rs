@@ -379,7 +379,6 @@ fn invoke_all_in_one(app: &mut FilmcraftApp, mut params: Value) -> Result<Value,
     if let Some(obj) = params.as_object_mut() {
         obj.entry("prompt".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_prompt));
         obj.entry("attachments".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_attachments));
-        obj.entry("fetchWikimedia".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_fetch_wikimedia));
         obj.entry("ollamaUrl".to_string()).or_insert_with(|| json!(app.ui.ai_tools.all_in_one_ollama_url));
         obj.entry("subtitleModel".to_string()).or_insert_with(|| json!(app.ui.ai_tools.subtitle_model));
     }
@@ -395,6 +394,45 @@ fn invoke_all_in_one(app: &mut FilmcraftApp, mut params: Value) -> Result<Value,
             }
         }
         Err(e) => app.ui.status = e.clone(),
+    }
+    r
+}
+
+fn invoke_video_gen(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, String> {
+    let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    match (id, &r) {
+        ("ai.videoGenDownload", Ok(v)) => {
+            app.ui.ai_tools.video_gen_error = None;
+            app.ui.ai_tools.video_gen_download_job = v["job"].as_u64();
+            if v["installed"].as_bool() == Some(true) {
+                app.ui.status = tl!("Wan 2.2 TI2V-5B ready offline").into();
+                app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), false);
+            } else {
+                app.ui.status = tl!("Downloading Wan 2.2 TI2V-5B…").into();
+            }
+        }
+        ("ai.videoGenGenerate", Ok(v)) => {
+            app.ui.ai_tools.video_gen_error = None;
+            app.ui.ai_tools.video_gen_generate_job = v["job"].as_u64();
+            app.ui.status = tl!("Generating AI video…").into();
+        }
+        ("ai.videoGenCapturePlayhead", Ok(v)) => {
+            if let Some(path) = v["path"].as_str() {
+                app.ui.ai_tools.video_gen_reference_image = Some(path.to_string());
+                app.ui.status = tl!("Captured playhead frame").into();
+                app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), false);
+            }
+        }
+        ("ai.videoGenInsertAtPlayhead", Ok(_)) => {
+            app.ui.status = tl!("Inserted AI video at playhead").into();
+            app.ui.ai_tools.push_toast(tl!("AI Video Gen"), app.ui.status.clone(), false);
+        }
+        (_, Err(e)) => {
+            app.ui.ai_tools.video_gen_error = Some(e.clone());
+            app.ui.status = e.clone();
+            app.ui.ai_tools.push_toast(tl!("AI Video Gen"), e.clone(), true);
+        }
+        _ => {}
     }
     r
 }
@@ -871,6 +909,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         "ai.removeBackground" => return invoke_bg_removal(app, params),
         "ai.allInOne" => return invoke_all_in_one(app, params),
         "ai.allInOneChoice" => return invoke_all_in_one_choice(app, params),
+        "ai.videoGenDownload" | "ai.videoGenGenerate" | "ai.videoGenCapturePlayhead" | "ai.videoGenInsertAtPlayhead" => {
+            return invoke_video_gen(app, id, params);
+        }
         "ai.vodChapters" => return invoke_vod_chapters(app, params),
         "ai.downloadBgModel" => {
             app.ui.ai_tools.bg_model_download_error = None;
