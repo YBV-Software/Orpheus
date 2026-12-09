@@ -901,6 +901,14 @@ fn try_detect_chapters_with_ollama(
     visual_boundaries_ms: &[u64],
     total_duration_ms: u64,
 ) -> Option<Vec<ChapterMarker>> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (endpoint, transcript, visual_boundaries_ms, total_duration_ms);
+        return None;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     if transcript.is_empty() {
         return None;
     }
@@ -947,9 +955,18 @@ fn try_detect_chapters_with_ollama(
     }
     let chapters = parse_and_snap_llm_chapters(boundaries, visual_boundaries_ms, total_duration_ms, 20_000);
     if chapters.is_empty() { None } else { Some(chapters) }
+    }
 }
 
 fn try_refine_titles_with_ollama(endpoint: &str, drafts: &mut [(f64, f64, VisualLayoutKind, String, String)]) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (endpoint, drafts);
+        return false;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let trimmed = endpoint.trim().trim_end_matches('/');
     if trimmed.is_empty() || !(trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://localhost") || trimmed.starts_with("http://[::1]")) {
         return false;
@@ -1013,6 +1030,7 @@ fn try_refine_titles_with_ollama(endpoint: &str, drafts: &mut [(f64, f64, Visual
         }
     }
     applied
+    }
 }
 
 fn collect_transcript_snippets(seq: &Sequence) -> Vec<(f64, f64, String)> {

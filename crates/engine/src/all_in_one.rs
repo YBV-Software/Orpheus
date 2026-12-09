@@ -947,6 +947,14 @@ pub fn plan_from_recipe_and_prompt(recipe: Option<&EditingSkillRecipe>, prompt: 
 }
 
 fn try_plan_with_ollama(endpoint: &str, prompt: &str, base: &mut AllInOnePlan) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (endpoint, prompt, base);
+        return false;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let url = format!("{}/api/generate", endpoint.trim_end_matches('/'));
     let sys = "You are a video editing command planner. Return ONLY compact JSON with boolean keys: run_subtitles, run_text_overlay, run_remove_pauses, run_split_at_playhead, apply_bw, apply_blur, apply_color_grade, audio_mute, audio_normalize, run_audio_enhance, run_auto_reframe, reframe_split_screen, run_bg_removal, run_viral_clips, run_smart_triggers, run_vod_chapters, plus optional string text_overlay_content.";
     let body = json!({
@@ -1026,6 +1034,7 @@ fn try_plan_with_ollama(endpoint: &str, prompt: &str, base: &mut AllInOnePlan) -
     }
     base.used_ollama = true;
     true
+    }
 }
 
 fn check_cancelled(prog: Option<&Progress>) -> std::result::Result<(), String> {

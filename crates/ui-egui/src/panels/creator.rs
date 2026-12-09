@@ -119,6 +119,36 @@ fn draw_prompt_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t: &To
     icons::paint(child.painter(), icon_r, Icon::Sparkle, ROYAL_BLUE);
     child.label(egui::RichText::new(tl!("Orpheus All-In-One")).font(Tokens::semibold(12.5)).color(t.text));
 
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (lock_r, _) = child.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+        icons::paint(child.painter(), lock_r, Icon::Lock, AMBER);
+        child.label(egui::RichText::new("Desktop Pro / AI Feature").font(Tokens::semibold(11.0)).color(AMBER));
+        child.label(
+            egui::RichText::new("Offline AI prompts & local models require Orpheus Desktop.")
+                .font(Tokens::ui(11.0))
+                .color(t.text_dim),
+        );
+        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let dl_btn = ui
+                .add(
+                    egui::Button::new(egui::RichText::new("Download Desktop (Free)").font(Tokens::semibold(11.0)).color(Color32::WHITE))
+                        .fill(ROYAL_BLUE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(vec2(150.0, 26.0)),
+                )
+                .on_hover_text(crate::links::DESKTOP_RELEASES_URL);
+            app.auto.add("creator.allInOne.desktopDownload", dl_btn.rect, "Download Desktop (Free)");
+            if dl_btn.clicked() {
+                let ctx = ui.ctx().clone();
+                crate::links::open(app, &ctx, crate::links::DESKTOP_RELEASES_URL);
+            }
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     if let Some(prog) = active_job_progress(app, app.ui.ai_tools.all_in_one_job) {
         let awaiting_choice = active_whisper_prompt(&app.session).is_some_and(|w| !w.downloading);
         let pct = (prog.fraction().clamp(0.0, 1.0) * 100.0).round() as u32;
@@ -196,6 +226,7 @@ fn draw_prompt_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t: &To
                 "ollamaUrl": app.ui.ai_tools.all_in_one_ollama_url,
             }),
         );
+    }
     }
 }
 
@@ -498,6 +529,21 @@ fn draw_actions_dock(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t: &
 }
 
 fn draw_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = t;
+        super::ai_tools::draw_desktop_ai_lock_card(
+            app,
+            ui,
+            "creator.reframe.desktopDownload",
+            "Auto Shorts & Game Stream",
+            "YOLO11n subject tracking and smart 9:16 FaceCam split-screen reframing run locally in Orpheus Desktop.",
+        );
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let has_video = app.session.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|tr| !tr.locked && tr.items.iter().any(|it| it.enabled)));
     creator_card_frame(t, app.ui.dark).show(ui, |ui| {
         ui.set_width((ui.available_width() - 4.0).max(60.0));
@@ -540,9 +586,24 @@ fn draw_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             }
         });
     });
+    }
 }
 
 fn draw_subtitles_quick_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (t, status);
+        super::ai_tools::draw_desktop_ai_lock_card(
+            app,
+            ui,
+            "creator.subtitles.desktopDownload",
+            "Whisper Auto-Captions",
+            "Offline Whisper speech-to-text captions with Bold Pop-In & Reels styling are available in Orpheus Desktop.",
+        );
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     creator_card_frame(t, app.ui.dark).show(ui, |ui| {
         ui.set_width((ui.available_width() - 4.0).max(60.0));
         ui.spacing_mut().item_spacing.y = 6.0;

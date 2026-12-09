@@ -373,6 +373,20 @@ code {
   border-color: rgba(129, 140, 248, 0.55);
 }
 
+.btn--browser {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.16) 0%, rgba(99, 102, 241, 0.18) 100%);
+  color: #e0f2fe;
+  border-color: rgba(34, 211, 238, 0.45);
+  box-shadow: 0 6px 22px rgba(6, 182, 212, 0.16);
+}
+
+.btn--browser:hover {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.28) 0%, rgba(99, 102, 241, 0.3) 100%);
+  border-color: rgba(34, 211, 238, 0.85);
+  color: #ffffff;
+  box-shadow: 0 10px 28px rgba(6, 182, 212, 0.28);
+}
+
 .btn--donate-nav {
   padding: 8px 13px;
   border-radius: 8px;

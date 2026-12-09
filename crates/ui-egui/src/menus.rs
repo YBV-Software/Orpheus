@@ -902,17 +902,56 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return r;
         }
+        #[cfg(target_arch = "wasm32")]
+        "ai.findViralClips"
+        | "ai.jumpToViralClip"
+        | "ai.extractViralClip"
+        | "ai.applySmartTriggers"
+        | "ai.enhanceAudio"
+        | "ai.autoReframe"
+        | "ai.removeBackground"
+        | "ai.allInOne"
+        | "ai.allInOneChoice"
+        | "ai.videoGenDownload"
+        | "ai.videoGenGenerate"
+        | "ai.videoGenCapturePlayhead"
+        | "ai.videoGenInsertAtPlayhead"
+        | "ai.vodChapters"
+        | "ai.downloadBgModel"
+        | "ai.downloadModel"
+        | "ai.downloadAllAiModels"
+        | "ai.downloadSubtitleEngine"
+        | "ai.downloadSubtitleModel"
+        | "ai.generateSubtitles" => {
+            let msg = format!(
+                "Desktop Pro / AI Feature — download Orpheus Desktop at {}",
+                crate::links::DESKTOP_RELEASES_URL
+            );
+            app.ui.status = msg.clone();
+            app.ui.ai_tools.push_toast("Desktop Pro / AI Feature", msg.clone(), false);
+            return Err(msg);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.findViralClips" | "ai.jumpToViralClip" | "ai.extractViralClip" => return invoke_viral_clips(app, ctx, id, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.applySmartTriggers" => return invoke_smart_triggers(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.enhanceAudio" => return invoke_audio_enhance(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.autoReframe" => return invoke_auto_reframe(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.removeBackground" => return invoke_bg_removal(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.allInOne" => return invoke_all_in_one(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.allInOneChoice" => return invoke_all_in_one_choice(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.videoGenDownload" | "ai.videoGenGenerate" | "ai.videoGenCapturePlayhead" | "ai.videoGenInsertAtPlayhead" => {
             return invoke_video_gen(app, id, params);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.vodChapters" => return invoke_vod_chapters(app, params),
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.downloadBgModel" => {
             app.ui.ai_tools.bg_model_download_error = None;
             let r = app.session.execute(id, params).map_err(|e| e.to_string());
@@ -934,6 +973,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return r;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.downloadModel" | "ai.downloadAllAiModels" => {
             app.ui.ai_tools.ai_models_download_error = None;
             let r = app.session.execute(id, params).map_err(|e| e.to_string());
@@ -955,6 +995,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return r;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.downloadSubtitleEngine" => {
             app.ui.ai_tools.subtitle_engine_download_error = None;
             let r = app.session.execute(id, params).map_err(|e| e.to_string());
@@ -974,6 +1015,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return r;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.downloadSubtitleModel" => {
             if let Some(obj) = params.as_object_mut() {
                 obj.entry("model".to_string()).or_insert_with(|| json!(app.ui.ai_tools.subtitle_model));
@@ -992,6 +1034,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return r;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "ai.generateSubtitles" => {
             let mode_str = app.ui.ai_tools.subtitle_style.as_id();
             let compute_str = app.ui.ai_tools.subtitle_compute.map_or("auto", filmcraft_engine::subtitles::SubtitleComputeDevice::as_id);

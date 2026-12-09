@@ -731,6 +731,7 @@ fn note(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.add(egui::Label::new(RichText::new(crate::i18n::t(text)).size(11.5).color(t.text_dim)).wrap());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn readiness_colors(level: filmcraft_engine::ai_models::MachineReadinessLevel, dark: bool) -> (Color32, Color32, &'static str) {
     use filmcraft_engine::ai_models::MachineReadinessLevel;
     match level {
@@ -752,6 +753,7 @@ fn readiness_colors(level: filmcraft_engine::ai_models::MachineReadinessLevel, d
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn draw_pill_tag(ui: &mut Ui, text: &str, fg: Color32, fill: Color32) -> egui::Response {
     egui::Frame::new()
         .fill(fill)
@@ -764,6 +766,20 @@ fn draw_pill_tag(ui: &mut Ui, text: &str, fg: Color32, fill: Color32) -> egui::R
 }
 
 fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::panels::ai_tools::draw_desktop_ai_lock_card(
+            app,
+            ui,
+            "settings.aiModels.desktopDownload",
+            "Local AI Models & Hardware Execution",
+            "Wan 2.2 TI2V-5B video generation, Whisper auto-captions, CLIP smart chapters, u2netp background removal, and ONNX models run offline in the Orpheus Desktop app without cloud uploads.",
+        );
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     use filmcraft_engine::ai_models::{
         AiExecutionMode, AiModelKind, active_execution_mode, all_models_installed, assess_machine_specs, detect_model, detect_system_ram_mb,
         model_readiness_for_specs, set_active_execution_mode, whisper_tier_readiness_for_specs,
@@ -904,6 +920,7 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
             ui.colored_label(tt.danger, err);
         }
     });
+    }
 }
 
 fn mb(bytes: u64) -> String {

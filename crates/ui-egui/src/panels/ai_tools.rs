@@ -6,6 +6,8 @@
 //!    `ai.subtitles.mode.reels`, `ai.subtitles.mode.sentences`, `ai.subtitles.generate`,
 //!    `ai.subtitles.cancel`, `ai.subtitles.cliStatus`).
 
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
+
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
@@ -568,7 +570,76 @@ struct OnnxGateSpec<'a> {
     kinds: &'a [filmcraft_engine::ai_models::AiModelKind],
 }
 
+/// Renders a clean "Desktop Pro / AI Feature" lock badge with a direct download link to
+/// `https://github.com/YBV-Software/Orpheus/releases/latest` on `wasm32` builds instead of
+/// triggering local AI model downloads or desktop-only hardware probes.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn draw_desktop_ai_lock_card(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    auto_id: &str,
+    feature_title: &str,
+    description: &str,
+) {
+    let frame = egui::Frame::new()
+        .fill(it::STUDIO_CARD_BG)
+        .stroke(Stroke::new(1.0, it::MIDNIGHT_BORDER))
+        .corner_radius(CornerRadius::same(it::RADIUS_CARD))
+        .inner_margin(Margin::same(12));
+
+    frame.show(ui, |ui| {
+        ui.set_width((ui.available_width() - 2.0).max(140.0));
+        ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, it::SPACE_SM);
+
+        // Lock badge pill: "Desktop Pro / AI Feature"
+        ui.horizontal(|ui| {
+            let pill_frame = egui::Frame::new()
+                .fill(it::WARNING_TINT)
+                .stroke(Stroke::new(1.0, it::STYLE_AMBER.gamma_multiply(0.55)))
+                .corner_radius(CornerRadius::same(it::RADIUS_PILL))
+                .inner_margin(Margin::symmetric(8, 3));
+            pill_frame.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (lock_r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                crate::icons::paint(ui.painter(), lock_r, Icon::Lock, it::STYLE_AMBER);
+                ui.label(egui::RichText::new("Desktop Pro / AI Feature").font(it::font_caption()).strong().color(it::STYLE_AMBER));
+            });
+        });
+
+        ui.label(egui::RichText::new(feature_title).font(it::font_section_title()).color(it::TEXT_PRIMARY));
+        ui.add(egui::Label::new(egui::RichText::new(description).font(it::font_caption()).color(it::TEXT_MUTED)).wrap());
+
+        ui.add_space(it::SPACE_XS);
+        if it::primary_button(
+            ui,
+            &mut app.auto,
+            auto_id,
+            Icon::ExternalLink,
+            "Download Orpheus Desktop (Free)",
+            true,
+            Some(crate::links::DESKTOP_RELEASES_URL),
+        ) {
+            let ctx = ui.ctx().clone();
+            crate::links::open(app, &ctx, crate::links::DESKTOP_RELEASES_URL);
+        }
+    });
+}
+
 fn draw_onnx_model_gate_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus, spec: &OnnxGateSpec<'_>) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let auto_id = format!("{}.desktopDownload", spec.id_prefix);
+        let desc = format!(
+            "{} ({}) runs locally via ONNX Runtime in the Orpheus Desktop edition.",
+            spec.model_name, spec.size_label
+        );
+        draw_desktop_ai_lock_card(app, ui, &auto_id, spec.model_name, &desc);
+        return false;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     use filmcraft_engine::ai_models::{
         ResolvedExecutionProvider, active_execution_mode, assess_machine_specs, detect_model, detect_system_ram_mb,
     };
@@ -615,6 +686,7 @@ fn draw_onnx_model_gate_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: 
     }
 
     installed
+    }
 }
 
 fn viral_duration_label(p: ViralDurationPreset) -> &'static str {
@@ -727,6 +799,32 @@ fn draw_viral_clip_item(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: &ViralC
 }
 
 fn draw_viral_clips_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "viralClips",
+            title: tl!("AI Viral Clip Finder"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.viralClips",
+            help_tooltip: tl!("Scores spoken highlights to find short-form hooks you can jump to or extract. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.viralClips.desktopDownload",
+                "AI Viral Clip Finder",
+                "YAMNet audio event scoring and Whisper transcript hook detection run offline in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let preset = app.ui.ai_tools.viral_duration;
     let has_seq = app.session.active_sequence().is_some();
     let has_subtitles = app.session.active_sequence().is_some_and(|q| viral_clips::sequence_has_subtitles(&app.session.project, q));
@@ -814,6 +912,7 @@ fn draw_viral_clips_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Sub
             }
         }
     });
+    }
 }
 
 fn enhance_strength_label(s: NoiseReductionStrength) -> &'static str {
@@ -825,6 +924,32 @@ fn enhance_strength_label(s: NoiseReductionStrength) -> &'static str {
 }
 
 fn draw_audio_enhance_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "audioEnhance",
+            title: tl!("AI Audio Enhance"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.audioEnhance",
+            help_tooltip: tl!("Reduces background noise, clarifies vocals, and balances loudness to -14 LUFS. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.audioEnhance.desktopDownload",
+                "AI Audio Enhance",
+                "RNNoise ONNX speech denoising and vocal studio enhancement run offline in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let active_seq = app.session.state.active_sequence;
     let has_seq = app.session.active_sequence().is_some();
     let has_unlocked_audio = app.session.active_sequence().is_some_and(|q| q.audio_tracks.iter().any(|tr| !tr.locked && !tr.items.is_empty()));
@@ -927,6 +1052,7 @@ fn draw_audio_enhance_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &S
             );
         }
     });
+    }
 }
 
 fn reframe_aspect_label(a: ReframeAspect) -> &'static str {
@@ -954,6 +1080,32 @@ fn reframe_smoothing_label(s: ReframeSmoothing) -> &'static str {
 }
 
 fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "autoReframe",
+            title: tl!("AI Auto-Reframe (16:9 -> 9:16)"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.autoReframe",
+            help_tooltip: tl!("Tracks the main subject and reframes widescreen video for vertical or square formats. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.autoReframe.desktopDownload",
+                "AI Auto-Reframe",
+                "YOLO11n subject tracking and smart 9:16 vertical / FaceCam reframing run locally in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let active_seq = app.session.state.active_sequence;
     let has_seq = app.session.active_sequence().is_some();
     let has_unlocked_video = app.session.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|tr| !tr.locked && tr.items.iter().any(|it| it.enabled)));
@@ -1111,6 +1263,7 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
             );
         }
     });
+    }
 }
 
 fn bg_softness_label(s: BgEdgeSoftness) -> &'static str {
@@ -1131,6 +1284,32 @@ fn bg_mode_label(m: BgRemovalMode) -> &'static str {
 }
 
 fn draw_bg_removal_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "bgRemoval",
+            title: tl!("AI Background Removal"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.bgRemoval",
+            help_tooltip: tl!("Separates the foreground subject to make the background transparent, blurred, or solid. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.bgRemoval.desktopDownload",
+                "AI Background Removal",
+                "Offline neural matting (u2netp ONNX) for transparent, blurred, or custom media backgrounds runs locally in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let active_seq = app.session.state.active_sequence;
     let has_seq = app.session.active_sequence().is_some();
     let has_unlocked_video = app.session.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|tr| !tr.locked && tr.items.iter().any(|it| it.enabled)));
@@ -1299,6 +1478,7 @@ fn draw_bg_removal_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Subt
             let _ = crate::menus::invoke(app, &ctx, "ai.removeBackground", params);
         }
     });
+    }
 }
 
 fn draw_vod_compute_selector(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
@@ -1317,6 +1497,32 @@ fn draw_vod_compute_selector(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: 
 }
 
 fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "vodChapters",
+            title: tl!("Stream VOD Chapterizer"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.vodChapters",
+            help_tooltip: tl!("Scans recordings with CLIP vision, Windows OCR, and filename matching to split VODs into labeled chapters. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.vodChapters.desktopDownload",
+                "CLIP Smart Chapters",
+                "Automatic gaming VOD chapter detection using CLIP ViT-B/32 vision, HUD OCR, and game library matching runs offline in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let clip_installed = filmcraft_engine::ai_models::detect_model(filmcraft_engine::ai_models::AiModelKind::ClipVision, None).is_some()
         && filmcraft_engine::ai_models::detect_model(filmcraft_engine::ai_models::AiModelKind::ClipText, None).is_some();
     let resolved_ep = filmcraft_engine::ai_models::resolve_clip_execution_provider(app.ui.ai_tools.vod_compute_device, status.gpu.as_ref());
@@ -1500,6 +1706,7 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
             draw_vod_batch_export_section(app, ui, chapter_count);
         }
     });
+    }
 }
 
 fn draw_vod_chapter_review_section(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -2442,14 +2649,29 @@ fn draw_video_gen_advanced_settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 }
 
 fn draw_ai_video_gen_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, _status: &SubtitleStatus) {
-    let assessment = cached_video_gen_assessment(ui.ctx());
-    let installed = draw_video_gen_status_strip(app, ui, &assessment);
-    draw_video_gen_mode_and_reference(app, ui);
-    draw_video_gen_prompt_section(app, ui);
-    draw_video_gen_style_grid(app, ui);
-    draw_video_gen_format_controls(app, ui);
-    draw_video_gen_hero_and_output(app, ui, &assessment, installed);
-    draw_video_gen_advanced_settings(app, ui);
+    #[cfg(target_arch = "wasm32")]
+    {
+        draw_desktop_ai_lock_card(
+            app,
+            ui,
+            "ai.videoGen.desktopDownload",
+            "Wan 2.2 TI2V-5B AI Video Generation",
+            "Offline text-to-video and image-to-video generation powered by Wan 2.2 TI2V-5B runs locally on your GPU in the Orpheus Desktop edition — 100% free, no cloud uploads, no subscriptions.",
+        );
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let assessment = cached_video_gen_assessment(ui.ctx());
+        let installed = draw_video_gen_status_strip(app, ui, &assessment);
+        draw_video_gen_mode_and_reference(app, ui);
+        draw_video_gen_prompt_section(app, ui);
+        draw_video_gen_style_grid(app, ui);
+        draw_video_gen_format_controls(app, ui);
+        draw_video_gen_hero_and_output(app, ui, &assessment, installed);
+        draw_video_gen_advanced_settings(app, ui);
+    }
 }
 
 fn trigger_density_label(d: TriggerDensity) -> &'static str {
@@ -2461,6 +2683,32 @@ fn trigger_density_label(d: TriggerDensity) -> &'static str {
 }
 
 fn draw_smart_triggers_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "smartTriggers",
+            title: tl!("AI Smart Triggers"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.smartTriggers",
+            help_tooltip: tl!("Adds zoom punch-ins, SFX accents, and callout markers on key speech moments. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.smartTriggers.desktopDownload",
+                "AI Smart Triggers",
+                "Speech-driven zoom punch-ins, SFX accents, and callout markers require local Whisper transcription in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let has_seq = app.session.active_sequence().is_some();
     let has_subtitles = app.session.active_sequence().is_some_and(|q| viral_clips::sequence_has_subtitles(&app.session.project, q));
     let last_report = app.session.smart_trigger_report.as_ref().filter(|r| Some(r.seq) == app.session.state.active_sequence).cloned();
@@ -2568,6 +2816,7 @@ fn draw_smart_triggers_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &
             );
         }
     });
+    }
 }
 
 fn draw_auto_cut_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
@@ -2613,7 +2862,7 @@ fn draw_auto_cut_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Subtit
                 "thresholdDb": app.ui.ai_tools.threshold_db,
                 "minPauseMs": app.ui.ai_tools.min_pause_ms,
                 "paddingMs": app.ui.ai_tools.padding_ms,
-                "async": true,
+                "async": !cfg!(target_arch = "wasm32"),
             });
             let _ = crate::menus::invoke(app, &ctx, "ai.removePauses", params);
         }
@@ -2621,6 +2870,32 @@ fn draw_auto_cut_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Subtit
 }
 
 fn draw_subtitles_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = status;
+        let spec = SectionCardSpec {
+            id: "subtitles",
+            title: tl!("AI Subtitles"),
+            badge: Some(("Desktop Pro", false)),
+            help_id: "ai.help.subtitles",
+            help_tooltip: tl!("Transcribes speech offline into timed captions on the timeline. Available in Orpheus Desktop."),
+            collapsible: true,
+            default_open: true,
+        };
+        draw_card(app, ui, &spec, |app, ui, _inner_w| {
+            draw_desktop_ai_lock_card(
+                app,
+                ui,
+                "ai.subtitles.desktopDownload",
+                "Whisper Auto-Captions",
+                "Offline Whisper speech-to-text transcription and styled Reels/Shorts captions run locally on your GPU or CPU in the Orpheus Desktop app.",
+            );
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let badge = hardware_tag_short(AiFeatureWeight::NeuralSpeech, status);
     let spec = SectionCardSpec {
         id: "subtitles",
@@ -2645,6 +2920,7 @@ fn draw_subtitles_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Subti
         ui.add_space(it::SPACE_XS);
         draw_generate_section(app, ui, status, selected_installed, compute);
     });
+    }
 }
 
 fn draw_cli_status(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &SubtitleStatus, model_installed: bool) {
@@ -3010,5 +3286,60 @@ mod tests {
         assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.camera"));
         assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.generate"));
         assert!(app.auto.elements.iter().any(|e| e.id == "ai.videoGen.toggleAdvanced"));
+    }
+
+    #[test]
+    fn desktop_ai_lock_card_opens_releases_url() {
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let rec = opened.clone();
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.hooks.open_url = Some(Box::new(move |u: &str| {
+            rec.borrow_mut().push(u.to_string());
+            Ok(())
+        }));
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(360.0, 260.0));
+        let mut time = 0.0;
+        let mut frame = |app: &mut crate::FilmcraftApp, events: Vec<egui::Event>| {
+            app.auto.begin_frame();
+            time += 0.05;
+            let raw = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                draw_desktop_ai_lock_card(
+                    app,
+                    ui,
+                    "ai.videoGen.desktopDownload",
+                    "Wan 2.2 TI2V-5B AI Video Generation",
+                    "Offline AI video generation runs in Orpheus Desktop.",
+                );
+            });
+            out.textures_delta.clear();
+        };
+
+        for _ in 0..2 {
+            frame(&mut app, Vec::new());
+        }
+        let btn = app
+            .auto
+            .elements
+            .iter()
+            .find(|e| e.id == "ai.videoGen.desktopDownload")
+            .expect("desktop download CTA registered");
+        let center = pos2(btn.rect[0] + btn.rect[2] / 2.0, btn.rect[1] + btn.rect[3] / 2.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for evs in [vec![egui::Event::PointerMoved(center)], vec![press(true)], vec![press(false)], Vec::new()] {
+            frame(&mut app, evs);
+        }
+        assert_eq!(*opened.borrow(), vec![crate::links::DESKTOP_RELEASES_URL.to_string()]);
     }
 }

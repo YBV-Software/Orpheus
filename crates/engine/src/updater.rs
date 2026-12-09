@@ -125,6 +125,7 @@ pub fn parse_github_release_json(json_str: &str) -> Option<ReleaseInfo> {
     Some(ReleaseInfo { tag_name, version, html_url, download_url, notes })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn build_http_agent(connect_secs: u64, recv_secs: u64) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
     ureq::Agent::config_builder()
@@ -139,39 +140,54 @@ pub(crate) fn build_http_agent(connect_secs: u64, recv_secs: u64) -> ureq::Agent
 
 /// Query `endpoint` synchronously with a strict timeout (safe for background threads).
 pub fn check_for_updates_sync(endpoint: &str, current_version: &str) -> UpdateCheckOutcome {
-    let trimmed = endpoint.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return UpdateCheckOutcome::OfflineOrError("Invalid update endpoint URL".into());
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (endpoint, current_version);
+        return UpdateCheckOutcome::OfflineOrError("Self-updates are only available in the Orpheus Desktop app.".into());
     }
-    let agent = build_http_agent(6, 8);
 
-    let resp = match agent.get(trimmed).header("Accept", "application/vnd.github+json").call() {
-        Ok(r) => r,
-        Err(ureq::Error::StatusCode(404)) => {
-            return UpdateCheckOutcome::OfflineOrError("No published releases found on GitHub yet (HTTP 404).".into());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let trimmed = endpoint.trim();
+        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+            return UpdateCheckOutcome::OfflineOrError("Invalid update endpoint URL".into());
         }
-        Err(ureq::Error::StatusCode(code)) => {
-            return UpdateCheckOutcome::OfflineOrError(format!("Update server returned HTTP {code}."));
+        let agent = build_http_agent(6, 8);
+
+        let resp = match agent.get(trimmed).header("Accept", "application/vnd.github+json").call() {
+            Ok(r) => r,
+            Err(ureq::Error::StatusCode(404)) => {
+                return UpdateCheckOutcome::OfflineOrError("No published releases found on GitHub yet (HTTP 404).".into());
+            }
+            Err(ureq::Error::StatusCode(code)) => {
+                return UpdateCheckOutcome::OfflineOrError(format!("Update server returned HTTP {code}."));
+            }
+            Err(e) => return UpdateCheckOutcome::OfflineOrError(format!("Update check failed: {e}")),
+        };
+        let mut body = String::new();
+        if let Err(e) = resp.into_body().into_reader().take(MAX_RELEASE_JSON_BYTES).read_to_string(&mut body) {
+            return UpdateCheckOutcome::OfflineOrError(format!("Failed reading release info: {e}"));
         }
-        Err(e) => return UpdateCheckOutcome::OfflineOrError(format!("Update check failed: {e}")),
-    };
-    let mut body = String::new();
-    if let Err(e) = resp.into_body().into_reader().take(MAX_RELEASE_JSON_BYTES).read_to_string(&mut body) {
-        return UpdateCheckOutcome::OfflineOrError(format!("Failed reading release info: {e}"));
-    }
-    let Some(info) = parse_github_release_json(&body) else {
-        return UpdateCheckOutcome::OfflineOrError("Invalid release metadata".into());
-    };
-    if is_newer_version(current_version, &info.version) {
-        UpdateCheckOutcome::Available(info)
-    } else {
-        UpdateCheckOutcome::UpToDate(current_version.to_string())
+        let Some(info) = parse_github_release_json(&body) else {
+            return UpdateCheckOutcome::OfflineOrError("Invalid release metadata".into());
+        };
+        if is_newer_version(current_version, &info.version) {
+            UpdateCheckOutcome::Available(info)
+        } else {
+            UpdateCheckOutcome::UpToDate(current_version.to_string())
+        }
     }
 }
 
 /// Spawn a non-blocking background update check; never panics or stalls the UI.
 pub fn spawn_update_check(endpoint: String, current_version: String) -> mpsc::Receiver<UpdateCheckOutcome> {
     let (tx, rx) = mpsc::channel();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = endpoint;
+        let _ = tx.send(UpdateCheckOutcome::UpToDate(current_version));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let outcome = check_for_updates_sync(&endpoint, &current_version);
@@ -200,6 +216,14 @@ pub fn install_windows_update_and_relaunch_with_progress(
     download_url: &str,
     progress: Option<&UpdateDownloadProgress>,
 ) -> std::result::Result<PathBuf, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (download_url, progress);
+        return Err("Windows installer self-update is supported on Windows only; please use Open Download Page.".into());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     if !cfg!(windows) {
         return Err("Windows installer self-update is supported on Windows only; please use Open Download Page.".into());
     }
@@ -244,6 +268,7 @@ pub fn install_windows_update_and_relaunch_with_progress(
         .spawn()
         .map_err(|e| format!("Installer downloaded, but launch failed: {e}"))?;
     Ok(installer_path)
+    }
 }
 
 /// Download and silently launch the Windows update installer without progress tracking.
