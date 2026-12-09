@@ -107,9 +107,9 @@ impl eframe::App for WebApp {
             f(self, ctx);
         }
         self.app.logic_inner(ctx);
-        // exports advance between frames (no threads)
-        if self.app.session.pump_jobs(std::time::Duration::from_millis(30)) {
-            ctx.request_repaint();
+        // exports advance between frames (no threads); keep budget tight so UI input stays responsive
+        if self.app.session.pump_jobs(std::time::Duration::from_millis(12)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.
@@ -159,20 +159,43 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
 
     // Media kept in OPFS by earlier sessions come back under their paths (recovery).
     let restored = if !in_host_mode && opfs::available() && !query_flag("fresh") { recovery::restore_media().await } else { 0 };
-    let recovered = if in_host_mode || query_flag("fresh") || query_flag("norecover") { None } else { recovery::load_snapshot().await };
+    let recovered = if in_host_mode || query_flag("fresh") || query_flag("norecover") {
+        None
+    } else {
+        // Ignore stale auto-saved demo snapshots from older web builds so returning visitors
+        // land cleanly on the Orpheus Welcome / Launcher screen instead of sample demo clips.
+        recovery::load_snapshot().await.filter(|(name, _)| !name.starts_with("Orpheus – Demo Project"))
+    };
     webcodecs::probe().await;
 
     api::install()?;
     import::install_drop_handlers()?;
 
-    let demo = !in_host_mode && !query_flag("empty");
+    // Launch into the Orpheus Welcome / Launcher screen by default (matching desktop).
+    // Only open the sample demo project when explicitly requested via `?demo`.
+    let demo = !in_host_mode && query_flag("demo");
     let mut web_options = eframe::WebOptions::default();
-    // `?webgl`: WebGL2 only. The page reloads with it when starting on WebGPU fails (an adapter
-    // whose device can't be created, a driver the browser rejects…); see `index.html`.
-    if query_flag("webgl")
-        && let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut web_options.wgpu_options.wgpu_setup
-    {
-        c.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+    // Prefer WebGL2 by default for lower browser overhead and broad compatibility (no heavy
+    // WebGPU pipeline/MSAA stalls); opt into WebGPU explicitly via `?webgpu`.
+    let use_webgpu = query_flag("webgpu") && !query_flag("webgl");
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut web_options.wgpu_options.wgpu_setup {
+        if !use_webgpu {
+            c.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+        }
+        c.power_preference = eframe::wgpu::PowerPreference::LowPower;
+        c.device_descriptor = Arc::new(|adapter| {
+            let base = if adapter.get_info().backend == eframe::wgpu::Backend::Gl {
+                eframe::wgpu::Limits::downlevel_webgl2_defaults()
+            } else {
+                eframe::wgpu::Limits::downlevel_defaults()
+            };
+            eframe::wgpu::DeviceDescriptor {
+                label: Some("orpheus-web"),
+                required_features: eframe::wgpu::Features::empty(),
+                required_limits: base.using_resolution(adapter.limits()),
+                ..Default::default()
+            }
+        });
     }
     let runner = eframe::WebRunner::new();
     let host_for_app = host.clone();

@@ -125,9 +125,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-lto = "thin"
+lto = true
 codegen-units = 1
-strip = "symbols"
+strip = true
 
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]

@@ -1137,6 +1137,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     if r.is_ok() {
         let path = save_path.or_else(|| app.session.path.clone());
+        if id == "file.open" && app.ui.start_screen {
+            if let Some(p) = path.as_deref().and_then(|p| app.ui.project_experience(p)) {
+                app.ui.experience = p;
+            }
+            app.ui.mode = crate::state::Mode::Edit;
+            app.ui.start_screen = false;
+        }
         if let Some(path) = path {
             saved_status(app, id, &path);
         }

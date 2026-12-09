@@ -772,8 +772,8 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
             app,
             ui,
             "settings.aiModels.desktopDownload",
-            "Local AI Models & Hardware Execution",
-            "Wan 2.2 TI2V-5B video generation, Whisper auto-captions, CLIP smart chapters, u2netp background removal, and ONNX models run offline in the Orpheus Desktop app without cloud uploads.",
+            "Full Offline AI Suite",
+            "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
         );
         return;
     }

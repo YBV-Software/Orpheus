@@ -286,7 +286,11 @@ impl FilmcraftApp {
     /// Background queues and idempotent deadlines that are safe on every logic call.
     fn logic_background(&mut self, ctx: &egui::Context, now: f64) {
         self.frames.set_context(ctx);
-        self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
+        let playing = self.playback.playing || self.source_playback.clock.playing;
+        let (_done, next_pump) = self.frames.pump_web(playing);
+        if let Some(wait) = next_pump {
+            ctx.request_repaint_after(wait);
+        }
         self.session.poll_persistence();
         panels::trim_monitor::advance_at(self, now);
         if self.session.trim_play.active() {
@@ -430,12 +434,9 @@ impl FilmcraftApp {
         if !self.synthetic.is_empty() || self.synthetic_pending_step.is_some() {
             ctx.request_repaint();
         }
-        // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
-        // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
-        // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).
-        if cfg!(target_arch = "wasm32") && self.frames.queue_len() > 0 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        }
+        // On wasm32, `FrameServer::pump_web` in `logic_background` schedules throttled wakeups
+        // only when runnable work remains; blocked jobs wait for async browser data callbacks
+        // instead of polling at 60 Hz while idle.
         if !ctx.will_discard() {
             self.drain_ui_requests(&ctx);
         }

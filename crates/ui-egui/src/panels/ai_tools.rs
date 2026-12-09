@@ -630,11 +630,13 @@ fn draw_onnx_model_gate_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: 
     {
         let _ = status;
         let auto_id = format!("{}.desktopDownload", spec.id_prefix);
-        let desc = format!(
-            "{} ({}) runs locally via ONNX Runtime in the Orpheus Desktop edition.",
-            spec.model_name, spec.size_label
+        draw_desktop_ai_lock_card(
+            app,
+            ui,
+            &auto_id,
+            "Offline AI Feature",
+            "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
         );
-        draw_desktop_ai_lock_card(app, ui, &auto_id, spec.model_name, &desc);
         return false;
     }
 
@@ -816,8 +818,8 @@ fn draw_viral_clips_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Sub
                 app,
                 ui,
                 "ai.viralClips.desktopDownload",
-                "AI Viral Clip Finder",
-                "YAMNet audio event scoring and Whisper transcript hook detection run offline in the Orpheus Desktop app.",
+                "Viral Clip Finder",
+                "Automatically find the best short-form hooks and highlights in your videos offline in Orpheus Desktop — 100% free on Windows.",
             );
         });
         return;
@@ -942,7 +944,7 @@ fn draw_audio_enhance_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &S
                 ui,
                 "ai.audioEnhance.desktopDownload",
                 "AI Audio Enhance",
-                "RNNoise ONNX speech denoising and vocal studio enhancement run offline in the Orpheus Desktop app.",
+                "Remove background noise and clarify vocals to studio quality offline in Orpheus Desktop — 100% free on Windows.",
             );
         });
         return;
@@ -1097,8 +1099,8 @@ fn draw_auto_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
                 app,
                 ui,
                 "ai.autoReframe.desktopDownload",
-                "AI Auto-Reframe",
-                "YOLO11n subject tracking and smart 9:16 vertical / FaceCam reframing run locally in the Orpheus Desktop app.",
+                "Auto-Reframe (16:9 to 9:16)",
+                "Automatically track subjects and reframe widescreen videos for TikTok, Shorts, and Reels offline in Orpheus Desktop — 100% free on Windows.",
             );
         });
         return;
@@ -1301,8 +1303,8 @@ fn draw_bg_removal_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Subt
                 app,
                 ui,
                 "ai.bgRemoval.desktopDownload",
-                "AI Background Removal",
-                "Offline neural matting (u2netp ONNX) for transparent, blurred, or custom media backgrounds runs locally in the Orpheus Desktop app.",
+                "Background Removal",
+                "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
             );
         });
         return;
@@ -1505,7 +1507,7 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
             title: tl!("Stream VOD Chapterizer"),
             badge: Some(("Desktop Pro", false)),
             help_id: "ai.help.vodChapters",
-            help_tooltip: tl!("Scans recordings with CLIP vision, Windows OCR, and filename matching to split VODs into labeled chapters. Available in Orpheus Desktop."),
+            help_tooltip: tl!("Automatically splits streams and VODs into labeled chapters. Available in Orpheus Desktop."),
             collapsible: true,
             default_open: true,
         };
@@ -1514,8 +1516,8 @@ fn draw_vod_chapters_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Su
                 app,
                 ui,
                 "ai.vodChapters.desktopDownload",
-                "CLIP Smart Chapters",
-                "Automatic gaming VOD chapter detection using CLIP ViT-B/32 vision, HUD OCR, and game library matching runs offline in the Orpheus Desktop app.",
+                "Smart Chapters",
+                "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
             );
         });
         return;
@@ -2655,8 +2657,8 @@ fn draw_ai_video_gen_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, _status: &Su
             app,
             ui,
             "ai.videoGen.desktopDownload",
-            "Wan 2.2 TI2V-5B AI Video Generation",
-            "Offline text-to-video and image-to-video generation powered by Wan 2.2 TI2V-5B runs locally on your GPU in the Orpheus Desktop edition — 100% free, no cloud uploads, no subscriptions.",
+            "Text-to-Video Generation",
+            "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
         );
         return;
     }
@@ -2700,8 +2702,8 @@ fn draw_smart_triggers_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &
                 app,
                 ui,
                 "ai.smartTriggers.desktopDownload",
-                "AI Smart Triggers",
-                "Speech-driven zoom punch-ins, SFX accents, and callout markers require local Whisper transcription in the Orpheus Desktop app.",
+                "Smart Triggers",
+                "Automatically add zoom punch-ins, sound effects, and callout markers on key moments offline in Orpheus Desktop — 100% free on Windows.",
             );
         });
         return;
@@ -2887,8 +2889,8 @@ fn draw_subtitles_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, status: &Subti
                 app,
                 ui,
                 "ai.subtitles.desktopDownload",
-                "Whisper Auto-Captions",
-                "Offline Whisper speech-to-text transcription and styled Reels/Shorts captions run locally on your GPU or CPU in the Orpheus Desktop app.",
+                "Auto-Captions",
+                "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
             );
         });
         return;
@@ -3314,8 +3316,8 @@ mod tests {
                     app,
                     ui,
                     "ai.videoGen.desktopDownload",
-                    "Wan 2.2 TI2V-5B AI Video Generation",
-                    "Offline AI video generation runs in Orpheus Desktop.",
+                    "Text-to-Video Generation",
+                    "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
                 );
             });
             out.textures_delta.clear();

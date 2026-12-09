@@ -135,7 +135,8 @@ fn fit_texture_image(img: Arc<egui::ColorImage>, max_side: usize) -> Arc<egui::C
 
 fn decode_png(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
-    let img = if img.width() > 2048 || img.height() > 2048 { img.resize(2048, 2048, image::imageops::FilterType::Triangle) } else { img };
+    let max_dim = if cfg!(target_arch = "wasm32") { 1280 } else { 2048 };
+    let img = if img.width() > max_dim || img.height() > max_dim { img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle) } else { img };
     let rgba = img.into_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())))

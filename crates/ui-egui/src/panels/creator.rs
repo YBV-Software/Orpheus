@@ -125,7 +125,7 @@ fn draw_prompt_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t: &To
         icons::paint(child.painter(), lock_r, Icon::Lock, AMBER);
         child.label(egui::RichText::new("Desktop Pro / AI Feature").font(Tokens::semibold(11.0)).color(AMBER));
         child.label(
-            egui::RichText::new("Offline AI prompts & local models require Orpheus Desktop.")
+            egui::RichText::new("Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.")
                 .font(Tokens::ui(11.0))
                 .color(t.text_dim),
         );
@@ -537,7 +537,7 @@ fn draw_reframe_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ui,
             "creator.reframe.desktopDownload",
             "Auto Shorts & Game Stream",
-            "YOLO11n subject tracking and smart 9:16 FaceCam split-screen reframing run locally in Orpheus Desktop.",
+            "Automatically track subjects and reframe widescreen clips into 9:16 Shorts or FaceCam layouts — 100% free on Windows.",
         );
         return;
     }
@@ -597,8 +597,8 @@ fn draw_subtitles_quick_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Toke
             app,
             ui,
             "creator.subtitles.desktopDownload",
-            "Whisper Auto-Captions",
-            "Offline Whisper speech-to-text captions with Bold Pop-In & Reels styling are available in Orpheus Desktop.",
+            "Auto-Captions",
+            "Want Full Offline AI? Unlock Text-to-Video Generation, Auto-Captions, Smart Chapters & Background Removal — 100% free on Windows.",
         );
         return;
     }

@@ -533,14 +533,14 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
             v.scroll += (v.target_scroll - v.scroll) * k;
             app.tl.zoom_anchor = None;
         }
-        if (v.pps - v.target_pps).abs() > 1e-6 || (v.scroll - v.target_scroll).abs() > 1e-6 {
-            ctx.request_repaint();
-        }
         if (v.pps - v.target_pps).abs() / v.target_pps < 0.0005 {
             v.pps = v.target_pps;
         }
         if (v.scroll - v.target_scroll).abs() * v.pps < 0.05 {
             v.scroll = v.target_scroll;
+        }
+        if (v.pps - v.target_pps).abs() > 1e-6 || (v.scroll - v.target_scroll).abs() > 1e-6 {
+            ctx.request_repaint();
         }
     }
     // follow playhead while playing (Settings ▸ Timeline ▸ Timeline Playback Auto-Scrolling)

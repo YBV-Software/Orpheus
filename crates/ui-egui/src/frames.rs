@@ -419,6 +419,7 @@ pub struct FrameServer {
     pub services: Arc<dyn Services>,
     pub previews: Arc<PreviewStore>,
     repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
+    last_bg_pump: Mutex<Option<Instant>>,
 }
 
 struct FrameRequest<'a> {
@@ -496,10 +497,11 @@ impl FrameServer {
     }
 
     pub fn new(pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, workers: usize) -> Self {
+        let cache_budget = if cfg!(target_arch = "wasm32") { 128 << 20 } else { 768 << 20 };
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0 }),
+            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: cache_budget, clock: 0 }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
@@ -521,7 +523,7 @@ impl FrameServer {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = workers;
-        Self { shared, pool, services, previews, repaint }
+        Self { shared, pool, services, previews, repaint, last_bg_pump: Mutex::new(None) }
     }
 
     /// The default number of frame workers for this machine.
@@ -828,6 +830,109 @@ impl FrameServer {
             }
         }
         done
+    }
+
+    /// Low-overhead cooperative pump for `wasm32`:
+    /// - During active playback: pumps foreground frames only (skipping heavy thumbnail decodes)
+    ///   within a tight 10 ms budget.
+    /// - While paused/idle: pumps at most 1 foreground frame (8 ms budget), and throttles
+    ///   background timeline/project thumbnails (`prio >= BACKGROUND_PRIO`) to at most 1 thumbnail
+    ///   every 120 ms (6 ms budget) so UI input stays responsive and never stalls the main thread.
+    /// - Returns `(jobs_finished, optional_next_repaint_delay)`. When all queued jobs are blocked
+    ///   waiting on async browser I/O (`WouldBlock`), returns `None` for the delay so the browser
+    ///   sleeps until data callbacks arrive instead of spinning at 60 Hz.
+    pub fn pump_web(&self, playing: bool) -> (usize, Option<Duration>) {
+        if cfg!(not(target_arch = "wasm32")) {
+            return (0, None);
+        }
+        const BG_INTERVAL: Duration = Duration::from_millis(120);
+        let now = Instant::now();
+
+        let (has_fg, has_bg) = {
+            let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            if q.is_empty() {
+                return (0, None);
+            }
+            let fg = q.iter().any(|j| !is_background(j));
+            let bg = q.iter().any(is_background);
+            (fg, bg)
+        };
+
+        if !has_fg {
+            if playing || !has_bg {
+                return (0, None);
+            }
+            let last = *self.last_bg_pump.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(prev) = last {
+                let elapsed = now.saturating_duration_since(prev);
+                if elapsed < BG_INTERVAL {
+                    return (0, Some(BG_INTERVAL.saturating_sub(elapsed)));
+                }
+            }
+            *self.last_bg_pump.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+        }
+
+        let budget = if playing {
+            Duration::from_millis(10)
+        } else if has_fg {
+            Duration::from_millis(8)
+        } else {
+            Duration::from_millis(6)
+        };
+        let max_jobs = if playing { 2 } else { 1 };
+        let fg_only = playing || has_fg;
+
+        let mut done = 0usize;
+        let mut retry = Vec::new();
+        while done < max_jobs {
+            let job = {
+                let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                let best = q
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, j)| !fg_only || !is_background(j))
+                    .min_by_key(|(i, j)| (j.prio, *i))
+                    .map(|(i, _)| i);
+                match best.and_then(|idx| q.remove(idx)) {
+                    Some(job) => job,
+                    None => break,
+                }
+            };
+            if run_job(&self.shared, &job, &self.pool, &self.services, &self.previews) {
+                done += 1;
+            } else {
+                retry.push(job);
+            }
+            if now.elapsed() >= budget {
+                break;
+            }
+        }
+        if !retry.is_empty() {
+            let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            for j in retry.into_iter().rev() {
+                if !q.iter().any(|x| x.key == j.key) {
+                    q.push_front(j);
+                }
+            }
+        }
+        // Only schedule another wakeup if we actually finished work and more runnable work remains.
+        // If `done == 0`, queued jobs are waiting on async Blob / WebCodecs callbacks which call
+        // `ctx.request_repaint()` themselves when ready.
+        if done == 0 {
+            return (0, None);
+        }
+        let (rem_fg, rem_bg) = {
+            let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            (q.iter().any(|j| !is_background(j)), q.iter().any(is_background))
+        };
+        let next = if rem_fg {
+            Some(Duration::from_millis(if playing { 16 } else { 24 }))
+        } else if rem_bg && !playing {
+            Some(BG_INTERVAL)
+        } else {
+            None
+        };
+        (done, next)
     }
 }
 
