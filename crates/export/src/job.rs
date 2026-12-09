@@ -181,6 +181,8 @@ pub struct Exporter {
     warnings: Vec<String>,
     /// Encoded video packets not written yet (the current [`INTERLEAVE`] group).
     queued: Vec<EncodedPacket>,
+    /// Mixed audio chunks held while an asynchronous encoder (WebCodecs) waits for its codec config.
+    pending_audio: Vec<Vec<Vec<f32>>>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
     mux: Option<Mp4Writer<Out>>,
     /// MXF exports write through this instead of `mux`.
@@ -338,6 +340,7 @@ impl Exporter {
             first_pass: two_pass,
             warnings,
             queued: Vec::new(),
+            pending_audio: Vec::new(),
             mux: None,
             mxf: None,
             seq,
@@ -534,6 +537,11 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         let finishing = web_time::Instant::now();
+        let flushed = self.venc.flush()?;
+        self.queued.extend(flushed);
+        if self.venc.is_flushing() {
+            return Ok(Step::Pending);
+        }
         let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
@@ -541,9 +549,12 @@ impl Exporter {
         if self.mux.is_none() && self.mxf.is_none() {
             self.open_mux()?;
         }
-        let mut tail = std::mem::take(&mut self.queued);
-        tail.extend(self.venc.flush()?);
+        let tail = std::mem::take(&mut self.queued);
         self.write_video(tail)?;
+        let pending_audio = std::mem::take(&mut self.pending_audio);
+        for chunk in pending_audio {
+            self.write_audio(Some(chunk))?;
+        }
         self.write_audio(mixed)?;
         if let (Some(at), Some(a)) = (self.at, self.aenc.as_mut()) {
             let mux = self.mux.as_mut().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
@@ -585,6 +596,9 @@ impl Exporter {
 
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
+        if self.venc.backpressure() {
+            return Ok(Step::Pending);
+        }
         let prepare = self.venc.prepare_ahead();
         let f0 = self.f0;
         let (f, frames) = match self.ahead.take() {
@@ -680,15 +694,25 @@ impl Exporter {
             let packets = timed(Stage::Encode, || self.encode(std::slice::from_ref(&frame), fi))?;
             self.queued.extend(packets);
             if cuts.contains(&(fi + 1)) {
-                timed(Stage::Mux, || -> Result<()> {
-                    if self.mux.is_none() && self.mxf.is_none() {
-                        self.open_mux()?;
-                    }
-                    let packets = std::mem::take(&mut self.queued);
-                    self.write_video(packets)
-                })?;
                 let pcm = mixed.next().flatten();
-                timed(Stage::Audio, || self.write_audio(pcm))?;
+                if self.mux.is_none() && self.mxf.is_none() && !self.venc.is_ready() {
+                    if let Some(chunk) = pcm {
+                        self.pending_audio.push(chunk);
+                    }
+                } else {
+                    timed(Stage::Mux, || -> Result<()> {
+                        if self.mux.is_none() && self.mxf.is_none() {
+                            self.open_mux()?;
+                        }
+                        let packets = std::mem::take(&mut self.queued);
+                        self.write_video(packets)
+                    })?;
+                    let pending_audio = std::mem::take(&mut self.pending_audio);
+                    for chunk in pending_audio {
+                        timed(Stage::Audio, || self.write_audio(Some(chunk)))?;
+                    }
+                    timed(Stage::Audio, || self.write_audio(pcm))?;
+                }
             }
         }
         Ok(Encoded::Done)

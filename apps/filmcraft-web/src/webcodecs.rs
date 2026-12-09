@@ -33,6 +33,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+mod encode;
 mod pixels;
 
 #[derive(Default)]
@@ -181,13 +182,15 @@ pub async fn probe() {
     }
     crate::set_info("webcodecs", json!(ok));
     SUPPORTED.with(|s| *s.borrow_mut() = ok);
+    encode::probe().await;
 }
 
-/// Register the WebCodecs opener (when the browser decodes anything).
+/// Register the WebCodecs opener and hardware H.264 encoder (when supported by the browser).
 pub fn install() {
     if SUPPORTED.with(|s| !s.borrow().is_empty()) {
         filmcraft_codecs::register_reader_opener(reader_opener);
     }
+    encode::install();
 }
 
 /// Live counters for `filmcraft.info()`.

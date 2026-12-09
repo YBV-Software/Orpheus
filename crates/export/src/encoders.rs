@@ -503,13 +503,30 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
     cfg.format = if s.format.is_mxf() { filmcraft_h264enc::PacketFormat::AnnexB } else { filmcraft_h264enc::PacketFormat::LengthPrefixed };
     cfg.aud = s.format.is_mxf();
     cfg.keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (rate.num as f64 / rate.den as f64 * 2.0).round().max(1.0) as u32);
-    cfg.slices = h264_slices(h);
+    cfg.slices = if cfg!(target_arch = "wasm32") { 1 } else { h264_slices(h) };
+    if cfg!(target_arch = "wasm32") {
+        // Software fallback on wasm32: fast real-time preset (zero B-frame lookahead, single ref,
+        // fast motion search, no AQ variance pass) so browser exports finish quickly when WebCodecs
+        // is unavailable.
+        cfg.preset = filmcraft_h264enc::Preset::Speed;
+        cfg.bframes = 0;
+        cfg.scenecut = false;
+        cfg.aq_strength = 0.0;
+    }
     let kbps = s.bitrate_kbps.max(100);
     let max = s.max_bitrate_kbps.filter(|m| *m >= kbps).unwrap_or_else(|| (u64::from(kbps) * 3 / 2).min(u64::from(u32::MAX)) as u32);
     cfg.rate = match s.bitrate_mode {
         BitrateMode::Cbr => filmcraft_h264enc::RateControl::Cbr { kbps },
         // the encoder clamps to 0..=51; a NaN from a hand-edited preset becomes the default
-        BitrateMode::Crf => filmcraft_h264enc::RateControl::Crf(if s.crf.is_finite() { s.crf } else { DEFAULT_CRF }),
+        BitrateMode::Crf => {
+            let default_crf = if cfg!(target_arch = "wasm32") { 24.0 } else { DEFAULT_CRF };
+            let crf = if s.crf.is_finite() {
+                if cfg!(target_arch = "wasm32") && (s.crf - DEFAULT_CRF).abs() < 0.01 { 24.0 } else { s.crf }
+            } else {
+                default_crf
+            };
+            filmcraft_h264enc::RateControl::Crf(crf)
+        }
         _ => filmcraft_h264enc::RateControl::Vbr { target_kbps: kbps, max_kbps: max },
     };
     cfg.pass = match &s.h264_pass {

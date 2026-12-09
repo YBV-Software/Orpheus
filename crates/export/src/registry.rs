@@ -56,6 +56,22 @@ pub trait VideoEncoder: Send {
     fn hardware(&self) -> Option<&'static str> {
         None
     }
+    /// Whether the encoder has produced its codec configuration (`avcC`, etc.) and is ready for
+    /// [`VideoEncoder::sample_entry`]. Asynchronous encoders (WebCodecs) return `false` until the
+    /// first output chunk's metadata arrives.
+    fn is_ready(&self) -> bool {
+        true
+    }
+    /// Whether the encoder's internal queue is full and the caller should yield before submitting
+    /// more frames.
+    fn backpressure(&self) -> bool {
+        false
+    }
+    /// Whether an asynchronous [`VideoEncoder::flush`] is still in flight; the caller returns
+    /// `Step::Pending` and calls `flush()` again on the next step until this becomes `false`.
+    fn is_flushing(&self) -> bool {
+        false
+    }
 }
 
 /// Audio encoder (AAC) plugged in by codec crates; PCM is built in.

@@ -107,9 +107,11 @@ impl eframe::App for WebApp {
             f(self, ctx);
         }
         self.app.logic_inner(ctx);
-        // exports advance between frames (no threads); keep budget tight so UI input stays responsive
-        if self.app.session.pump_jobs(std::time::Duration::from_millis(12)) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // Exports advance cooperatively between UI paints (no threads). Use a 45 ms slice with
+        // immediate repaint so hardware WebCodecs / SIMD software encoding runs near full throughput
+        // while keeping the progress bar and Cancel button responsive.
+        if self.app.session.pump_jobs(std::time::Duration::from_millis(45)) {
+            ctx.request_repaint();
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.

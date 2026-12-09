@@ -1,5 +1,5 @@
 // Orpheus Web Service Worker — caches versioned WASM & JS bundles by build hash for sub-1s repeat loads.
-const BUILD = "dd632ccc5363";
+const BUILD = "98cd6ce3911a";
 const CACHE_NAME = `orpheus-web-${BUILD}`;
 
 self.addEventListener("install", () => {
