@@ -24,12 +24,12 @@ impl LowRes {
                 out[x] = ((s + (2 << shift)) >> (2 + shift)).min(255) as u8;
             }
         };
-        #[cfg(feature = "threads")]
+        #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
         {
             use rayon::prelude::*;
             data.par_chunks_mut(w).enumerate().for_each(|(y, r)| row(y, r));
         }
-        #[cfg(not(feature = "threads"))]
+        #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
         for (y, r) in data.chunks_mut(w).enumerate() {
             row(y, r);
         }
@@ -46,12 +46,12 @@ pub struct Complexity {
 }
 
 fn block_rows<F: Fn(usize) -> (u64, u64) + Sync + Send>(rows: usize, f: F) -> (u64, u64) {
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     {
         use rayon::prelude::*;
         (0..rows).into_par_iter().map(f).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     }
-    #[cfg(not(feature = "threads"))]
+    #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
     {
         (0..rows).map(f).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     }
@@ -146,12 +146,12 @@ pub fn aq_offsets<P: Pixel>(f: &Frame<P>, mbw: usize, mbh: usize, strength: f32,
             e[mx] = ((vy + 0.5 * (vu + vv)) / norm + 1.0).log2();
         }
     };
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     {
         use rayon::prelude::*;
         e.par_chunks_mut(mbw).enumerate().for_each(|(my, r)| row(my, r));
     }
-    #[cfg(not(feature = "threads"))]
+    #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
     for (my, r) in e.chunks_mut(mbw).enumerate() {
         row(my, r);
     }

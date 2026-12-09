@@ -95,7 +95,7 @@ pub fn build_hpel<P: Pixel>(f: &Plane<P>, d: Depth, reuse: Option<[Plane<P>; 3]>
         hpel_rows(f, d, r0, r1, hrows, vrows, crows, scratch);
     };
     let chunk = band * f.stride;
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     {
         use rayon::prelude::*;
         hp.data
@@ -105,7 +105,7 @@ pub fn build_hpel<P: Pixel>(f: &Plane<P>, d: Depth, reuse: Option<[Plane<P>; 3]>
             .enumerate()
             .for_each_init(HpelScratch::default, |s, (b, ((h, v), c))| work(b, h, v, c, s));
     }
-    #[cfg(not(feature = "threads"))]
+    #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
     {
         let mut s = HpelScratch::default();
         for (b, ((h, v), c)) in hp.data.chunks_mut(chunk).zip(vp.data.chunks_mut(chunk)).zip(cp.data.chunks_mut(chunk)).enumerate() {

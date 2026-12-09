@@ -295,13 +295,13 @@ struct Input<P> {
 
 struct Pool {
     /// Built for every thread count, also 1: rayon calls outside `install` run on the global pool (all cores).
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     pool: Option<rayon::ThreadPool>,
 }
 
 impl Pool {
     fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
-        #[cfg(feature = "threads")]
+        #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
         if let Some(p) = &self.pool {
             return p.install(f);
         }
@@ -564,9 +564,15 @@ impl<P: Pixel> Core<P> {
         let pps = Pps { cabac, pic_init_qp: 26, chroma_qp_offset: params.chroma_qp_offset, transform_8x8: params.t8x8, high };
         let sps_nal = nal::nal(3, NAL_SPS, &sps.rbsp());
         let pps_nal = nal::nal(3, NAL_PPS, &pps.rbsp());
-        let threads = if cfg.threads == 0 { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { cfg.threads };
+        let threads = if cfg!(target_arch = "wasm32") {
+            1
+        } else if cfg.threads == 0 {
+            std::thread::available_parallelism().map_or(1, |n| n.get())
+        } else {
+            cfg.threads
+        };
         let slices = if cfg.slices > 0 { cfg.slices.min(mbh) } else { threads.min(mbh.div_ceil(4)).max(1) };
-        #[cfg(feature = "threads")]
+        #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
         let pool = Pool {
             pool: Some(
                 rayon::ThreadPoolBuilder::new()
@@ -575,7 +581,7 @@ impl<P: Pixel> Core<P> {
                     .map_err(|e| Error::InvalidConfig(format!("cannot build the {threads}-thread pool: {e}")))?,
             ),
         };
-        #[cfg(not(feature = "threads"))]
+        #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
         let pool = Pool {};
         let record_pass1 = cfg.pass == Pass::First;
         let mut rc = ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1);
@@ -675,9 +681,9 @@ impl<P: Pixel> Core<P> {
         let aq_of = || if use_aq { lookahead::aq_offsets(&src, mbw, mbh, strength, shift) } else { Vec::new() };
         // the two analyses are independent: side by side, the pool's threads are not left idle
         // at the end of each
-        #[cfg(feature = "threads")]
+        #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
         let ((lowres, cplx), aq) = self.pool.install(|| rayon::join(analyse, aq_of));
-        #[cfg(not(feature = "threads"))]
+        #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
         let ((lowres, cplx), aq) = (analyse(), aq_of());
         self.prev_lowres = Some(lowres);
         let display = self.display_count;
@@ -976,12 +982,12 @@ impl<P: Pixel> Core<P> {
                 }
                 (pi, k, out)
             };
-            #[cfg(feature = "threads")]
+            #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
             let results: Vec<(usize, usize, SliceOut)> = {
                 use rayon::prelude::*;
                 if tasks.len() > 1 { this.pool.install(|| tasks.into_par_iter().map(run).collect()) } else { tasks.into_iter().map(run).collect() }
             };
-            #[cfg(not(feature = "threads"))]
+            #[cfg(any(not(feature = "threads"), target_arch = "wasm32"))]
             let results: Vec<(usize, usize, SliceOut)> = tasks.into_iter().map(run).collect();
             let mut results = results;
             results.sort_by_key(|r| (r.0, r.1));
