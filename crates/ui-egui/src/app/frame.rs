@@ -175,24 +175,44 @@ impl FilmcraftApp {
                 self.play(1.0);
             }
         }
-        // Surface a one-shot time-saved support toast when a media export finishes with >= 2m saved.
+        // Surface export completion or failure notifications once per finished export job.
         let last_id_key = egui::Id::unique("last-notified-export-job");
         let last_notified = ctx.data_mut(|d| d.get_temp::<u64>(last_id_key).unwrap_or(0));
-        if let Some((jid, elapsed_secs)) = self.session.jobs.iter().rev().find_map(|j| {
+        if let Some((jid, outcome)) = self.session.jobs.iter().rev().find_map(|j| {
             if j.id <= last_notified || !j.label.starts_with("Export ") || !j.progress.finished.load(Ordering::Relaxed) {
                 return None;
             }
             let res = j.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match res.as_ref() {
-                Some(Ok(rep)) => Some((j.id, rep.seconds)),
-                _ => None,
+                Some(Ok(rep)) => Some((j.id, Ok(rep.seconds))),
+                Some(Err(err)) => Some((j.id, Err(err.clone()))),
+                None => {
+                    let err = j.progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+                    Some((j.id, Err(err)))
+                }
             }
         }) {
             ctx.data_mut(|d| d.insert_temp(last_id_key, jid));
-            if let Some(sid) = self.session.state.active_sequence
-                && let Some(note) = crate::header::post_export_support_note(&self.session.project, sid, elapsed_secs)
-            {
-                self.ui.ai_tools.push_toast_with_support(tl!("Export Complete"), note, false, true);
+            match outcome {
+                Ok(elapsed_secs) => {
+                    let mut toasted = false;
+                    if let Some(sid) = self.session.state.active_sequence
+                        && let Some(note) = crate::header::post_export_support_note(&self.session.project, sid, elapsed_secs)
+                    {
+                        self.ui.ai_tools.push_toast_with_support(tl!("Export Complete"), note, false, true);
+                        toasted = true;
+                    }
+                    if cfg!(target_arch = "wasm32") {
+                        self.ui.status = "Export complete — download started".into();
+                        if !toasted {
+                            self.ui.ai_tools.push_toast(tl!("Export Complete"), "Your file is ready — browser download started.", false);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.ui.status = format!("Export failed: {err}");
+                    self.ui.ai_tools.push_toast(tl!("Export Failed"), err, true);
+                }
             }
         }
         let job = running?;

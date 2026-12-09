@@ -11,8 +11,8 @@
   >
   <link rel="canonical" href="https://ybv-software.github.io/Orpheus/app/">
   <link rel="icon" href="../assets/orpheus-icon.png" type="image/png">
-  <link rel="modulepreload" href="./filmcraft_web.js?v=365003eb360211c3">
-  <link rel="preload" href="./filmcraft_web_bg.wasm?v=365003eb360211c3" as="fetch" crossorigin>
+  <link rel="modulepreload" href="./filmcraft_web.js?v=1cb82dbb5b12">
+  <link rel="preload" href="./filmcraft_web_bg.wasm?v=1cb82dbb5b12" as="fetch" crossorigin>
 
   <!--
     Google AdSense script injection (uncomment & replace ca-pub-XXXXXXXXXXXXXXXX once approved):
@@ -373,6 +373,13 @@
       line-height: 1.4;
     }
 
+    .loader-first-launch {
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.4;
+      margin-top: -6px;
+    }
+
     @keyframes emblemPulse {
       0%, 100% {
         transform: scale(0.96);
@@ -655,6 +662,9 @@
             <span id="progress-pct">0%</span>
           </div>
         </div>
+        <div class="loader-first-launch">
+          First-time launch takes a bit longer to set up &mdash; subsequent visits open instantly.
+        </div>
         <div class="loader-hint">
           Runs 100% locally in your browser &middot; Media stays on your device
         </div>
@@ -775,8 +785,8 @@
   </script>
 
   <script type="module">
-    const build = "365003eb360211c3";
-    const expectedWasmBytes = 37454345;
+    const build = "1cb82dbb5b12";
+    const expectedWasmBytes = 37458665;
     const v = build.startsWith("__") ? "" : "?v=" + build;
     const t0 = performance.now();
     const params = new URLSearchParams(location.search);

@@ -812,12 +812,31 @@ fn draw_clean_audio_cards(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens)
 
 fn draw_quick_export_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let has_seq = app.session.active_sequence().is_some();
+    let active_export = app
+        .session
+        .jobs
+        .iter()
+        .rev()
+        .find(|j| j.label.starts_with("Export ") && !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+        .cloned();
     creator_card_frame(t, app.ui.dark).show(ui, |ui| {
         ui.set_width((ui.available_width() - 4.0).max(60.0));
         ui.spacing_mut().item_spacing.y = 6.0;
         draw_card_header(ui, t, Icon::Export, EMERALD, "Quick TikTok / Shorts Export", "1-click 1080×1920 60fps H.264 MP4 ready to upload.");
 
-        if draw_action_cta(
+        if let Some(job) = active_export {
+            let frac = job.progress.fraction().clamp(0.0, 1.0);
+            let pct = (frac * 100.0).round() as u32;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("Exporting… {pct}%")).strong().size(12.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(tl!("Cancel")).clicked() {
+                        job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            });
+            ui.add(egui::ProgressBar::new(frac).desired_height(8.0).animate(true));
+        } else if draw_action_cta(
             ui,
             &mut app.auto,
             t,
@@ -830,9 +849,13 @@ fn draw_quick_export_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens)
         ) {
             let seq_name =
                 app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|it| it.name.clone()).unwrap_or_else(|| "Shorts".into());
-            let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
             let file = format!("{}_9x16.mp4", filmcraft_engine::export_tools::file_safe(&seq_name));
-            let path = dir.join(file).to_string_lossy().into_owned();
+            let path = if cfg!(target_arch = "wasm32") {
+                format!("/exports/{file}")
+            } else {
+                let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
+                dir.join(file).to_string_lossy().into_owned()
+            };
             match app.session.execute("export.quick", json!({ "preset": TIKTOK_EXPORT_PRESET, "path": path })) {
                 Ok(v) => {
                     let out_path = v["path"].as_str().unwrap_or(&path);

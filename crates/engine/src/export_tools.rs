@@ -504,9 +504,24 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id.
 pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut settings: ExportSettings, label: String, wait: bool) -> Result<u64> {
+    if cfg!(target_arch = "wasm32") {
+        // Ensure universally playable 8-bit H.264 / software encoding and a valid virtual filename on the web.
+        if settings.format == Format::H264 && settings.h264_profile == filmcraft_export::H264Profile::High10 {
+            settings.h264_profile = filmcraft_export::H264Profile::Main;
+        }
+        settings.hardware_encoding = filmcraft_export::HardwareEncoding::Off;
+        if settings.path.trim().is_empty() {
+            settings.path = format!("/exports/orpheus-export.{}", settings.extension());
+        }
+    }
     let format = settings.format;
     if !filmcraft_export::available(format) {
-        return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
+        let msg = if cfg!(target_arch = "wasm32") {
+            format!("{} export is not available in the browser yet. Use H.264 (MP4) or download the Desktop Edition.", format.label())
+        } else {
+            format!("{} export is not available (no encoder registered)", format.label())
+        };
+        return Err(EngineError::Other(msg));
     }
     if s.services.export_in_memory() {
         let services = s.services.clone();

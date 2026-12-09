@@ -153,10 +153,20 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
 
 /// Full output path of the current settings.
 pub fn output_path(ex: &ExportUi) -> String {
-    let name = if ex.file_name.trim().is_empty() { "Export" } else { ex.file_name.trim() };
-    let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
-    let file = format!("{name}.{}", ex.settings.extension());
-    if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let raw = if ex.file_name.trim().is_empty() { "orpheus-export" } else { ex.file_name.trim() };
+        let safe = filmcraft_engine::export_tools::file_safe(raw);
+        let stem = if safe.is_empty() { "orpheus-export" } else { safe.as_str() };
+        return format!("/exports/{stem}.{}", ex.settings.extension());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let name = if ex.file_name.trim().is_empty() { "Export" } else { ex.file_name.trim() };
+        let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
+        let file = format!("{name}.{}", ex.settings.extension());
+        if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
+    }
 }
 
 /// Engine params for the current settings (`file.exportMedia` / `export.queue.add`).

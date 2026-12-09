@@ -1,4 +1,6 @@
-use super::settings::{draft_text, location_link};
+use super::settings::draft_text;
+#[cfg(not(target_arch = "wasm32"))]
+use super::settings::location_link;
 use super::{Align2, Color32, DEFAULT_PRESET, FilmcraftApp, Reg, Sense, Tokens, builtin_presets, is_export_busy, json, pos2, preset_key, vec2};
 
 // ---------------------------------------------------------------------------------------------
@@ -59,6 +61,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
     }
     let preset = app.session.export_presets.find(&app.ui.export.quick_preset);
     let ext = preset.as_ref().map(|p| p.settings.extension()).unwrap_or("mp4");
+    #[cfg(not(target_arch = "wasm32"))]
     let format = preset.as_ref().map(|p| p.settings.format.label()).unwrap_or("MP4");
     let seq_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
     if let Some(p) = quick_file(app, &app.ui.export.quick_path, &seq_name, ext) {
@@ -76,6 +79,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
     let mut reg = Reg::default();
     let mut go = false;
     let mut close = false;
+    #[cfg(not(target_arch = "wasm32"))]
     let mut browse = false;
     let mut typed: Option<String> = None;
     let busy = is_export_busy(app);
@@ -92,11 +96,20 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
                 });
             });
             ui.add_enabled_ui(!busy, |ui| {
-                ui.label(egui::RichText::new(tl!("File Name & Location")).color(t.text_dim).size(11.5));
-                typed = draft_text(ui, &mut reg, "quickExport.path", &file_name, tl!("File Name"));
-                let r = location_link(ui, &t, &folder);
-                reg.add("quickExport.location", r.rect, folder.clone());
-                browse = r.clicked();
+                #[cfg(target_arch = "wasm32")]
+                {
+                    ui.label(egui::RichText::new(tl!("File Name")).color(t.text_dim).size(11.5));
+                    typed = draft_text(ui, &mut reg, "quickExport.path", &file_name, tl!("File Name"));
+                    ui.label(egui::RichText::new("Downloads automatically in your browser").color(t.text_dim).size(11.0));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    ui.label(egui::RichText::new(tl!("File Name & Location")).color(t.text_dim).size(11.5));
+                    typed = draft_text(ui, &mut reg, "quickExport.path", &file_name, tl!("File Name"));
+                    let r = location_link(ui, &t, &folder);
+                    reg.add("quickExport.location", r.rect, folder.clone());
+                    browse = r.clicked();
+                }
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(tl!("Preset")).color(t.text_dim).size(11.5));
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
@@ -131,6 +144,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
         // a file name goes in the shown folder; a typed or pasted path replaces both
         app.ui.export.quick_path = if v.contains(['/', '\\']) { v } else { std::path::Path::new(&folder).join(v.trim()).to_string_lossy().to_string() };
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if browse
         && !busy
         && let Some(p) = app.hooks.pick_save_as.as_mut().and_then(|f| f(format, &[ext], &app.ui.export.quick_path))
@@ -141,7 +155,11 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
         let p = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
         match app.session.execute("export.quick", p) {
             Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
-            Err(e) => app.ui.status = e.to_string(),
+            Err(e) => {
+                let msg = e.to_string();
+                app.ui.status = msg.clone();
+                app.ui.ai_tools.push_toast(tl!("Export Failed"), msg, true);
+            }
         }
         close = true;
     }

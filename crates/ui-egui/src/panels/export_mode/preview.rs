@@ -178,6 +178,74 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         reg.add("export.vegasEdl", edl_btn.rect, "Export VEGAS Pro (.edl)");
         nle_edl_clicked = edl_btn.clicked();
     });
+
+    // Live export progress bar or latest export outcome (visible inline in Export mode, especially on web).
+    if let Some(ref job) = active_job {
+        let frac = job.progress.fraction().clamp(0.0, 1.0);
+        let pct = (frac * 100.0).round() as u32;
+        let eta_txt = job
+            .progress
+            .eta()
+            .map(|s| format!(" · ~{}s left", s.as_secs_f64().ceil().max(1.0) as u64))
+            .unwrap_or_default();
+        child.add_space(8.0);
+        egui::Frame::NONE
+            .fill(t.field_bg)
+            .stroke(egui::Stroke::new(1.0, t.accent))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::same(10))
+            .show(&mut child, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Exporting… {pct}%{eta_txt}")).strong().size(12.0));
+                });
+                ui.add_space(4.0);
+                ui.add(egui::ProgressBar::new(frac).desired_height(8.0).animate(true));
+            });
+    } else if let Some(last_export) = app.session.jobs.iter().rev().find(|j| j.label.starts_with("Export ") && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)) {
+        let err_msg = last_export
+            .progress
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .or_else(|| {
+                last_export
+                    .result
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|r| r.as_ref().err().cloned())
+            });
+        if let Some(err) = err_msg {
+            child.add_space(8.0);
+            egui::Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 28))
+                .stroke(egui::Stroke::new(1.0, t.danger))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::same(10))
+                .show(&mut child, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new("Export failed").strong().color(t.danger).size(12.0));
+                    ui.add(egui::Label::new(egui::RichText::new(err).color(t.text).size(11.5)).wrap());
+                });
+        } else if cfg!(target_arch = "wasm32") {
+            child.add_space(8.0);
+            egui::Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(16, 185, 129, 24))
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(16, 185, 129)))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::same(8))
+                .show(&mut child, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("Export complete — your browser download has started.")
+                            .color(Color32::from_rgb(110, 231, 183))
+                            .size(11.5),
+                    );
+                });
+        }
+    }
     // buttons
     let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
     let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
@@ -224,7 +292,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             let r = app.session.execute("file.exportMedia", export_params(app));
             match r {
                 Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-                Err(e) => app.ui.status = e.to_string(),
+                Err(e) => {
+                    let msg = e.to_string();
+                    app.ui.status = msg.clone();
+                    app.ui.ai_tools.push_toast(tl!("Export Failed"), msg, true);
+                }
             }
         }
     }

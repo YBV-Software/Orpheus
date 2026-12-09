@@ -68,7 +68,29 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
 }
 
 fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
+    if base.is_empty() { "orpheus-export.mp4" } else { base }
+}
+
+fn mime_for_path(path: &str) -> &'static str {
+    let ext = file_name(path).rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("wav") => "audio/wav",
+        Some("mp3") => "audio/mpeg",
+        Some("m4a" | "aac") => "audio/mp4",
+        Some("flac") => "audio/flac",
+        Some("ogg") => "audio/ogg",
+        Some("gif") => "image/gif",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("xml" | "fcpxml") => "application/xml",
+        Some("edl" | "csv" | "srt" | "vtt" | "ale" | "txt") => "text/plain;charset=utf-8",
+        Some("json" | "otio") => "application/json",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
@@ -442,7 +464,7 @@ thread_local! {
 /// [`crate::download_pacing::GAP_MS`] apart: Chrome drops a burst of them (#378).
 pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let blob = bytes_to_blob(data, "application/octet-stream")?;
+    let blob = bytes_to_blob(data, mime_for_path(name))?;
     let url = web_sys::Url::create_object_url_with_blob(&blob)?;
     let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
     a.set_href(&url);
@@ -451,10 +473,7 @@ pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
     let now_ms = DOWNLOAD_CLOCK.with(|clock| clock.elapsed().as_secs_f64() * 1000.0);
     let delay = DOWNLOADS.with(|d| d.borrow_mut().reserve(now_ms));
     let name = name.to_owned();
-    wasm_bindgen_futures::spawn_local(async move {
-        if delay > 0.0 {
-            sleep(delay as i32).await;
-        }
+    if delay <= 0.0 {
         let clicked = match doc.body() {
             Some(body) => body.append_child(&a).map(|_| a.click()),
             None => Err("no body".into()),
@@ -463,9 +482,25 @@ pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
         if let Err(e) = clicked {
             log::warn!("download {name}: {e:?}");
         }
-        sleep(60_000).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
+        wasm_bindgen_futures::spawn_local(async move {
+            sleep(60_000).await;
+            let _ = web_sys::Url::revoke_object_url(&url);
+        });
+    } else {
+        wasm_bindgen_futures::spawn_local(async move {
+            sleep(delay as i32).await;
+            let clicked = match doc.body() {
+                Some(body) => body.append_child(&a).map(|_| a.click()),
+                None => Err("no body".into()),
+            };
+            a.remove();
+            if let Err(e) = clicked {
+                log::warn!("download {name}: {e:?}");
+            }
+            sleep(60_000).await;
+            let _ = web_sys::Url::revoke_object_url(&url);
+        });
+    }
     Ok(())
 }
 

@@ -102,9 +102,6 @@ impl FilmcraftApp {
     /// run the command with that `path` and the rest of `params`.
     fn export_save_dialog(&mut self, id: &str, filter: &str, ext: &str, params: &Value) -> Result<Value, String> {
         filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&self.session))?;
-        if !FileDialog::save_as(filter, &[ext], "").available(&self.hooks) {
-            return Err("no save dialog available: run the command with a `path`".into());
-        }
         // Timelines are named after the sequence; a selection must not suggest the open project's file.
         let sequence = self.session.state.active_sequence.and_then(|s| self.session.project.item(s)).map(|i| i.name.clone());
         let stem = match id {
@@ -113,8 +110,28 @@ impl FilmcraftApp {
             _ => sequence.unwrap_or_else(|| self.session.project.name.clone()),
         };
         let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();
-        let stem = if stem.trim().is_empty() { "Untitled".to_string() } else { stem };
+        let stem = if stem.trim().is_empty() { "orpheus-export".to_string() } else { stem };
         let mut p = params.as_object().cloned().unwrap_or_default();
+        if !FileDialog::save_as(filter, &[ext], "").available(&self.hooks) {
+            if cfg!(target_arch = "wasm32") {
+                let path = format!("/exports/{stem}.{ext}");
+                p.insert("path".into(), json!(path));
+                let r = self.session.execute(id, Value::Object(p)).map_err(|e| e.to_string());
+                match &r {
+                    Ok(_) => {
+                        let msg = format!("Exported {stem}.{ext} — download started");
+                        self.ui.status = msg.clone();
+                        self.ui.ai_tools.push_toast(filter, msg, false);
+                    }
+                    Err(e) => {
+                        self.ui.status = e.clone();
+                        self.ui.ai_tools.push_toast(filter, e.clone(), true);
+                    }
+                }
+                return r;
+            }
+            return Err("no save dialog available: run the command with a `path`".into());
+        }
         let id = id.to_string();
         self.pick(FileDialog::save_as(filter, &[ext], &format!("{stem}.{ext}")), move |app, paths| {
             let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };

@@ -255,6 +255,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
     let seq_hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
     let all_presets = app.session.export_presets.all();
     let favs: Vec<String> = all_presets.iter().filter(|p| app.session.export_presets.is_favorite(&p.name)).map(|p| p.name.clone()).collect();
+    #[allow(unused_mut)]
     let mut pick_folder = false;
     let mut pick_overlay = false;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 10.0))).id_salt("export-settings"));
@@ -268,6 +269,11 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                     ex.file_name = v;
                 }
             });
+            #[cfg(target_arch = "wasm32")]
+            row(ui, &t, tl!("Destination"), |ui| {
+                ui.label(egui::RichText::new("Browser Downloads (auto-downloads when done)").color(t.text_dim).size(11.5));
+            });
+            #[cfg(not(target_arch = "wasm32"))]
             row(ui, &t, tl!("Location"), |ui| {
                 let r = ui.small_button("…");
                 reg.add("export.location.browse", r.rect, "Choose folder");
