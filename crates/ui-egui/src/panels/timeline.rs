@@ -622,7 +622,8 @@ fn draw_clips(
     if copying {
         ctx.set_cursor_icon(CursorIcon::Copy);
     }
-    let duplicates = if app.session.state.show_duplicate_frame_markers { duplicate_markers(app, ctx, seq_id, seq) } else { Arc::default() };
+    let wasm_dragging = cfg!(target_arch = "wasm32") && app.tl.drag.is_some();
+    let duplicates = if !wasm_dragging && app.session.state.show_duplicate_frame_markers { duplicate_markers(app, ctx, seq_id, seq) } else { Arc::default() };
     for r in rows {
         let Some(tr) = seq.track(r.track) else { continue };
         let clip_rect = if r.kind == TrackKind::Video { vclip } else { aclip };

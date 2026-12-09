@@ -189,10 +189,12 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
             } else {
                 eframe::wgpu::Limits::downlevel_defaults()
             };
+            let mut required_limits = base.using_resolution(adapter.limits());
+            required_limits.max_texture_dimension_2d = required_limits.max_texture_dimension_2d.min(4096);
             eframe::wgpu::DeviceDescriptor {
                 label: Some("orpheus-web"),
                 required_features: eframe::wgpu::Features::empty(),
-                required_limits: base.using_resolution(adapter.limits()),
+                required_limits,
                 ..Default::default()
             }
         });

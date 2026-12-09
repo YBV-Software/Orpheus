@@ -125,7 +125,8 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-lto = true
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 strip = true
 

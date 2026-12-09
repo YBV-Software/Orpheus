@@ -43,6 +43,10 @@ impl FilmcraftApp {
         let prev = self.applied_ui_scale.replace((want, native));
         match want {
             Some(scale) => ctx.set_zoom_factor(scale / native),
+            None if cfg!(target_arch = "wasm32") && native > 1.5 => {
+                // Cap effective pixels_per_point at 1.5 on high-DPI web displays to avoid 4x WebGL2 fill-rate stalls.
+                ctx.set_zoom_factor(1.5 / native);
+            }
             None if prev.is_some_and(|(p, _)| p.is_some()) => ctx.set_zoom_factor(1.0),
             None => {}
         }

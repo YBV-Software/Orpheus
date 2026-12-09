@@ -4,13 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Orpheus Web — Browser Video Editor (WebGPU / WebAssembly)</title>
+  <title>Orpheus Web — Browser Video Editor (WebGL2 / WebAssembly)</title>
   <meta
     name="description"
-    content="Try Orpheus directly in your browser. Multi-track video editor powered by WebGPU, WebGL2, WebAudio, WebCodecs, and OPFS — nothing is uploaded, all media stays on your device."
+    content="Try Orpheus directly in your browser. Multi-track video editor powered by WebAssembly, WebGL2, WebAudio, WebCodecs, and OPFS — nothing is uploaded, all media stays on your device."
   >
   <link rel="canonical" href="https://ybv-software.github.io/Orpheus/app/">
   <link rel="icon" href="../assets/orpheus-icon.png" type="image/png">
+  <link rel="modulepreload" href="./filmcraft_web.js?v=365003eb360211c3">
+  <link rel="preload" href="./filmcraft_web_bg.wasm?v=365003eb360211c3" as="fetch" crossorigin>
 
   <!--
     Google AdSense script injection (uncomment & replace ca-pub-XXXXXXXXXXXXXXXX once approved):
@@ -165,7 +167,7 @@
       min-height: 0;
       width: 100%;
       overflow: hidden;
-      background: #1b1c1f;
+      background: #0c0f16;
     }
 
     #filmcraft_canvas {
@@ -177,40 +179,127 @@
       outline: none;
     }
 
+    /* Orpheus Branded Streaming Progress Loader */
     #loading {
       position: absolute;
       inset: 0;
       display: flex;
-      flex-direction: column;
-      gap: 14px;
       align-items: center;
       justify-content: center;
-      color: #c9c9cc;
-      font: 14px/1.45 system-ui, sans-serif;
-      pointer-events: none;
+      padding: 20px;
       z-index: 5;
-      background: radial-gradient(circle at 50% 45%, rgba(6, 182, 212, 0.08), transparent 55%), #14161b;
+      background:
+        radial-gradient(circle at 50% 42%, rgba(6, 182, 212, 0.13), transparent 52%),
+        radial-gradient(circle at 52% 58%, rgba(99, 102, 241, 0.1), transparent 58%),
+        #0b0e14;
     }
 
-    #loading img {
-      width: 56px;
-      height: 56px;
-      border-radius: 12px;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    .loader-card {
+      width: min(390px, 100%);
+      padding: 28px 26px 24px;
+      border-radius: 16px;
+      background: rgba(16, 20, 30, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 14px;
     }
 
-    #loading .sub {
-      font-size: 12px;
-      color: var(--ink-dim);
+    .loader-emblem {
+      width: 64px;
+      height: 64px;
+      border-radius: 16px;
+      padding: 4px;
+      background: linear-gradient(145deg, rgba(34, 211, 238, 0.25), rgba(99, 102, 241, 0.25));
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      box-shadow: 0 10px 28px rgba(6, 182, 212, 0.2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
-    #loading .err {
+    .loader-emblem img {
+      width: 52px;
+      height: 52px;
+      border-radius: 11px;
+      display: block;
+    }
+
+    .loader-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .loader-brand__name {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #f8fafc;
+    }
+
+    #status {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: #cbd5e1;
+      min-height: 20px;
+    }
+
+    #status.err {
       color: #ff8a7a;
       white-space: pre-wrap;
-      max-width: 70ch;
-      pointer-events: auto;
-      text-align: center;
-      padding: 0 16px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      max-width: 100%;
+      word-break: break-word;
+    }
+
+    .loader-progress {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 0%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #22d3ee 0%, #38bdf8 50%, #6366f1 100%);
+      box-shadow: 0 0 14px rgba(34, 211, 238, 0.45);
+      transition: width 0.14s ease-out;
+    }
+
+    .progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-muted);
+    }
+
+    #progress-pct {
+      color: #a5f3fc;
+      font-weight: 600;
+    }
+
+    .loader-hint {
+      font-size: 11px;
+      color: var(--ink-dim);
+      line-height: 1.4;
     }
 
     #fatal {
@@ -385,7 +474,7 @@
     </div>
 
     <div class="topbar-note">
-      100% local in your browser &middot; WebGPU / WebCodecs &middot; Nothing uploaded
+      100% local in your browser &middot; WebGL2 / WebCodecs &middot; Nothing uploaded
     </div>
 
     <div class="topbar-right">
@@ -406,10 +495,29 @@
   <!-- Main Full-Viewport Canvas Stage -->
   <main id="canvas-stage">
     <canvas id="filmcraft_canvas"></canvas>
-    <div id="loading">
-      <img src="../assets/orpheus-icon.png" alt="">
-      <div id="status">Loading Orpheus Web…</div>
-      <div class="sub">Initializing WebAssembly &amp; WebGPU/WebGL2 workspace</div>
+    <div id="loading" role="status" aria-live="polite">
+      <div class="loader-card">
+        <div class="loader-emblem">
+          <img src="../assets/orpheus-icon.png" alt="Orpheus Emblem">
+        </div>
+        <div class="loader-brand">
+          <span class="loader-brand__name">Orpheus</span>
+          <span class="web-pill">Web</span>
+        </div>
+        <div id="status">Downloading editor engine...</div>
+        <div class="loader-progress">
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+          <div class="progress-meta">
+            <span id="progress-mb">0.0 MB / 35.7 MB</span>
+            <span id="progress-pct">0%</span>
+          </div>
+        </div>
+        <div class="loader-hint">
+          Runs 100% locally in your browser &middot; Cached for instant repeat visits
+        </div>
+      </div>
     </div>
     <div id="fatal" role="alertdialog" aria-labelledby="fatal-title">
       <div class="box">
@@ -453,6 +561,28 @@
   </aside>
 
   <script>
+    // Cap effective devicePixelRatio on high-DPI displays (1440p/4K/Retina) before eframe boots so
+    // WebGL2 does not push 4x-9x pixel fill-rate while keeping pointer coordinates 100% aligned.
+    (function capHighDpr() {
+      try {
+        const nativeDpr = window.devicePixelRatio || 1;
+        const maxDpr = (window.innerWidth * nativeDpr >= 2560) ? 1.25 : 1.5;
+        if (nativeDpr > maxDpr) {
+          Object.defineProperty(window, "devicePixelRatio", {
+            configurable: true,
+            get() { return maxDpr; },
+          });
+        }
+      } catch (_) {}
+    })();
+
+    // Register lightweight Service Worker so repeat visits load the cached .wasm/.js in < 1 second.
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+
     // Initialize AdSense slot if the AdSense script has been injected & approved; keep fallback visible otherwise.
     (function initAdSlot() {
       const ins = document.querySelector("#ad-slot .adsbygoogle");
@@ -504,26 +634,116 @@
   </script>
 
   <script type="module">
-    const build = "9265d4b505640c72";
+    const build = "365003eb360211c3";
+    const expectedWasmBytes = 37454345;
     const v = build.startsWith("__") ? "" : "?v=" + build;
     const t0 = performance.now();
     const params = new URLSearchParams(location.search);
+
+    const statusEl = document.getElementById("status");
+    const fillEl = document.getElementById("progress-fill");
+    const barEl = document.getElementById("progress-bar");
+    const mbEl = document.getElementById("progress-mb");
+    const pctEl = document.getElementById("progress-pct");
+
+    const fmtMb = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
+
+    function setProgress(loaded, total, pct) {
+      const clamped = Math.max(0, Math.min(100, pct));
+      if (fillEl) fillEl.style.width = clamped + "%";
+      if (barEl) barEl.setAttribute("aria-valuenow", String(clamped));
+      if (pctEl) pctEl.textContent = clamped + "%";
+      if (mbEl && total > 0) mbEl.textContent = `${fmtMb(loaded)} MB / ${fmtMb(total)} MB`;
+    }
+
+    function setStage(label, pct) {
+      if (statusEl) statusEl.textContent = label;
+      if (typeof pct === "number") {
+        if (fillEl) fillEl.style.width = pct + "%";
+        if (barEl) barEl.setAttribute("aria-valuenow", String(pct));
+        if (pctEl) pctEl.textContent = pct + "%";
+      }
+    }
+
+    async function fetchWasmWithProgress(url, fallbackBytes) {
+      const res = await fetch(url, { credentials: "same-origin" });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch editor engine (HTTP ${res.status})`);
+      }
+      const encoding = (res.headers.get("content-encoding") || "").toLowerCase();
+      const headerLen = Number(res.headers.get("content-length") || 0);
+      // GitHub Pages serves .wasm compressed (gzip/br), where Content-Length is wire size while
+      // ReadableStream yields decompressed bytes; use exact uncompressed byte count when compressed.
+      const estTotal = (!encoding && headerLen > 0) ? headerLen : (fallbackBytes || headerLen || 0);
+
+      if (!res.body || typeof res.body.getReader !== "function") {
+        const buf = await res.arrayBuffer();
+        setProgress(buf.byteLength, buf.byteLength || estTotal, 100);
+        return new Uint8Array(buf);
+      }
+
+      const reader = res.body.getReader();
+      const chunks = [];
+      let received = 0;
+      let lastPaint = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        const now = performance.now();
+        if (now - lastPaint >= 40) {
+          lastPaint = now;
+          const denom = Math.max(estTotal, received);
+          const pct = denom > 0 ? Math.min(99, Math.round((received / denom) * 100)) : 0;
+          setProgress(received, denom, pct);
+        }
+      }
+
+      setProgress(received, received || estTotal, 100);
+      const out = new Uint8Array(received);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return out;
+    }
+
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
     try {
-      const { default: init, start } = await import("./filmcraft_web.js" + v);
-      await init({ module_or_path: new URL("./filmcraft_web_bg.wasm" + v, location.href) });
+      setStage("Downloading editor engine...", 0);
+      const wasmUrl = new URL("./filmcraft_web_bg.wasm" + v, location.href).href;
+      const [mod, wasmBytes] = await Promise.all([
+        import("./filmcraft_web.js" + v),
+        fetchWasmWithProgress(wasmUrl, expectedWasmBytes),
+      ]);
+
+      setStage("Compiling WebAssembly...", 100);
+      await nextFrame();
+      const wasmResponse = new Response(wasmBytes, {
+        headers: { "Content-Type": "application/wasm" },
+      });
+      await mod.default({ module_or_path: wasmResponse });
       window.filmcraftLoad.wasmMs = performance.now() - t0;
-      await start("filmcraft_canvas");
+
+      setStage("Starting workspace...", 100);
+      await nextFrame();
+      await mod.start("filmcraft_canvas");
       window.filmcraftLoad.readyMs = performance.now() - t0;
     } catch (e) {
       const text = String(e && e.stack || e);
       window.filmcraftLoad.error = String(e);
-      // WebGPU was found but could not be started: try again on WebGL2 (once)
-      if (!params.has("webgl") && !params.has("cpu") && /wgpu|webgpu|requestDevice|requestAdapter|GPUDevice|surface/i.test(text)) {
+      // WebGPU was explicitly requested but failed: fall back to WebGL2 once
+      if (params.has("webgpu") && !params.has("webgl") && !params.has("cpu") && /wgpu|webgpu|requestDevice|requestAdapter|GPUDevice|surface/i.test(text)) {
+        params.delete("webgpu");
         params.set("webgl", "");
         location.replace(location.pathname + "?" + params.toString().replace(/=(&|$)/g, "$1") + location.hash);
-      } else {
-        const s = document.getElementById("status");
-        if (s) { s.className = "err"; s.textContent = "Orpheus failed to start:\n" + text; }
+      } else if (statusEl) {
+        statusEl.className = "err";
+        statusEl.textContent = "Orpheus failed to start:\n" + text;
       }
       throw e;
     }

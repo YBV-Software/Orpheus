@@ -995,6 +995,10 @@ fn paint_rounded_textured_rect(p: &Painter, rect: Rect, radius: f32, tex_id: Tex
 }
 
 fn paint_vertical_gradient(p: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    if cfg!(target_arch = "wasm32") {
+        p.rect_filled(rect, CornerRadius::ZERO, top);
+        return;
+    }
     let mut mesh = Mesh::default();
     mesh.vertices.push(Vertex { pos: rect.left_top(), uv: Pos2::ZERO, color: top });
     mesh.vertices.push(Vertex { pos: rect.right_top(), uv: Pos2::ZERO, color: top });
@@ -1012,6 +1016,10 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 fn paint_rounded_vertical_gradient(p: &Painter, rect: Rect, radius: f32, top: Color32, bottom: Color32) {
+    if cfg!(target_arch = "wasm32") {
+        p.rect_filled(rect, CornerRadius::same(radius.round() as u8), top);
+        return;
+    }
     let ring = rounded_rect_perimeter(rect, radius);
     if ring.len() < 3 || rect.height() <= 0.0 {
         return;
@@ -1031,6 +1039,11 @@ fn paint_rounded_vertical_gradient(p: &Painter, rect: Rect, radius: f32, top: Co
 }
 
 fn paint_rounded_left_scrim(p: &Painter, rect: Rect, radius: f32, base: Color32, left_alpha: u8) {
+    if cfg!(target_arch = "wasm32") {
+        let tint = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), left_alpha / 2);
+        p.rect_filled(rect, CornerRadius::same(radius.round() as u8), tint);
+        return;
+    }
     let ring = rounded_rect_perimeter(rect, radius);
     if ring.len() < 3 || rect.width() <= 0.0 {
         return;

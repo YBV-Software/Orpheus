@@ -227,9 +227,23 @@ pub(super) fn draw_clip(
     p.line_segment([pos2(body.min.x + 1.0, body.min.y + 0.5), pos2(body.max.x - 1.0, body.min.y + 0.5)], Stroke::new(1.0, lighten(fill, 0.16)));
     let name_h = 16.0;
     let w = body.width();
+    let wasm_fast_drag = cfg!(target_arch = "wasm32")
+        && matches!(
+            app.tl.drag,
+            Some(
+                super::Drag::Move { .. }
+                    | super::Drag::Scrub { .. }
+                    | super::Drag::Trim { .. }
+                    | super::Drag::Roll { .. }
+                    | super::Drag::Slip { .. }
+                    | super::Drag::Slide { .. }
+                    | super::Drag::Pan { .. }
+            )
+        );
     // video thumbnails, aspect-correct, below the name band: the head frame, head and tail, or
-    // frames side by side across the clip (Show Video Thumbnails in the wrench menu)
-    if kind == TrackKind::Video && app.ui.timeline.show_thumbnails && body.height() > 28.0 && w > 20.0 && it.enabled {
+    // frames side by side across the clip (Show Video Thumbnails in the wrench menu).
+    // On wasm32, skip heavy multi-tile thumbnail overdraw while dragging/scrubbing to keep WebGL2 at 60 FPS.
+    if !wasm_fast_drag && kind == TrackKind::Video && app.ui.timeline.show_thumbnails && body.height() > 28.0 && w > 20.0 && it.enabled {
         let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y + name_h), pos2(body.max.x - 1.0, body.max.y - 1.0));
         let aspect = app.session.project.item(it.item).and_then(|pi| match &pi.kind {
             filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| v.width as f32 / v.height as f32),
@@ -265,8 +279,8 @@ pub(super) fn draw_clip(
             }
         }
     }
-    // waveform (audio): high-contrast light sage-mint over muted green body
-    if kind == TrackKind::Audio && app.ui.timeline.show_waveforms && w > 3.0 {
+    // waveform (audio): high-contrast light sage-mint over muted green body; skip dense polylines during wasm32 drag/scrub
+    if !wasm_fast_drag && kind == TrackKind::Audio && app.ui.timeline.show_waveforms && w > 3.0 {
         draw_waveform(app, p, body, it, lighten(fill, 0.45));
     }
     let clip_p = p.with_clip_rect(body.shrink2(vec2(1.0, 0.0)).intersect(p.clip_rect()));
