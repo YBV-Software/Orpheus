@@ -2115,7 +2115,7 @@ fn draw_video_gen_status_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, assess
     let dl_prog = active_job_progress(app, app.ui.ai_tools.video_gen_download_job);
 
     draw_studio_card(ui, Some(it::MIDNIGHT_BORDER), |ui, inner_w| {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, it::SPACE_XS);
 
             // Left: Icon badge + AI Video Studio title + compact readiness pill
@@ -2125,56 +2125,60 @@ fn draw_video_gen_status_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, assess
             crate::icons::paint(ui.painter(), Rect::from_center_size(badge_r.center(), vec2(13.0, 13.0)), Icon::Film, it::MIDNIGHT_IDLE_TEXT);
 
             ui.label(egui::RichText::new(tl!("AI Video Studio")).font(it::font_section_title()).color(it::TEXT_PRIMARY));
+            ui.add_space(4.0);
 
             let dot_pill = format!("● {pill_label}");
             let compat_tip = video_gen_compat_tooltip(assessment);
             let pill_r = it::colored_pill(ui, &dot_pill, pill_fg, pill_fill, Some(&compat_tip));
             app.auto.add("ai.videoGen.hardwareBadge", pill_r.rect, pill_label);
+        });
 
-            // Right: Ready glowing pill or compact Download Engine button
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if dl_prog.is_some() {
-                    let pct = dl_prog.as_ref().map_or(0, |p| (p.fraction().clamp(0.0, 1.0) * 100.0).round() as u32);
-                    let dl_tag = format!("Downloading {pct}%");
-                    it::colored_pill(ui, &dl_tag, it::MIDNIGHT_GLOW, it::tint(it::MIDNIGHT_GLOW, 34), None);
-                } else if installed {
-                    let ready_r = it::colored_pill(
-                        ui,
-                        "● Ready",
-                        it::STYLE_EMERALD,
-                        it::tint(it::STYLE_EMERALD, 36),
-                        Some("AI Video Studio engine is installed and ready offline. Click to open the storage folder."),
-                    );
-                    ui.painter().rect_stroke(
-                        ready_r.rect.expand(1.0),
-                        CornerRadius::same(it::RADIUS_PILL),
-                        Stroke::new(1.0, it::tint(it::STYLE_EMERALD, 65)),
-                        StrokeKind::Inside,
-                    );
-                    app.auto.add("ai.videoGen.modelStatus", ready_r.rect, "Ready");
-                    if ready_r.interact(Sense::click()).clicked()
-                        && let Some(dir) = ai_video_gen::ai_video_dir()
-                    {
-                        open_dir_in_os(&dir);
-                    }
-                } else {
-                    let btn_w = (inner_w * 0.50).clamp(142.0, 178.0);
-                    let clicked = it::ghost_button_sized(
-                        ui,
-                        &mut app.auto,
-                        "ai.videoGen.download",
-                        "Download Engine (~12.4 GB)",
-                        Some("Downloads Wan 2.2 TI2V-5B + built-in Turbo, Camera & Cinematic LoRA skills into %LOCALAPPDATA%\\Orpheus\\ai-video\\"),
-                        Some(btn_w),
-                        24.0,
-                        true,
-                    );
-                    if clicked {
-                        let ctx = ui.ctx().clone();
-                        let _ = crate::menus::invoke(app, &ctx, "ai.videoGenDownload", json!({}));
-                    }
+        ui.add_space(6.0);
+        // Second row: Ready glowing pill or Download Engine button — cleanly separated so the
+        // compatibility status pill never collides with the button on narrow panels.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(it::SPACE_SM, it::SPACE_XS);
+            if dl_prog.is_some() {
+                let pct = dl_prog.as_ref().map_or(0, |p| (p.fraction().clamp(0.0, 1.0) * 100.0).round() as u32);
+                let dl_tag = format!("Downloading {pct}%");
+                it::colored_pill(ui, &dl_tag, it::MIDNIGHT_GLOW, it::tint(it::MIDNIGHT_GLOW, 34), None);
+            } else if installed {
+                let ready_r = it::colored_pill(
+                    ui,
+                    "● Ready",
+                    it::STYLE_EMERALD,
+                    it::tint(it::STYLE_EMERALD, 36),
+                    Some("AI Video Studio engine is installed and ready offline. Click to open the storage folder."),
+                );
+                ui.painter().rect_stroke(
+                    ready_r.rect.expand(1.0),
+                    CornerRadius::same(it::RADIUS_PILL),
+                    Stroke::new(1.0, it::tint(it::STYLE_EMERALD, 65)),
+                    StrokeKind::Inside,
+                );
+                app.auto.add("ai.videoGen.modelStatus", ready_r.rect, "Ready");
+                if ready_r.interact(Sense::click()).clicked()
+                    && let Some(dir) = ai_video_gen::ai_video_dir()
+                {
+                    open_dir_in_os(&dir);
                 }
-            });
+            } else {
+                let btn_w = inner_w.min(210.0).max(160.0);
+                let clicked = it::ghost_button_sized(
+                    ui,
+                    &mut app.auto,
+                    "ai.videoGen.download",
+                    "Download Engine (~12.4 GB)",
+                    Some("Downloads Wan 2.2 TI2V-5B + built-in Turbo, Camera & Cinematic LoRA skills into %LOCALAPPDATA%\\Orpheus\\ai-video\\"),
+                    Some(btn_w),
+                    24.0,
+                    true,
+                );
+                if clicked {
+                    let ctx = ui.ctx().clone();
+                    let _ = crate::menus::invoke(app, &ctx, "ai.videoGenDownload", json!({}));
+                }
+            }
         });
 
         if let Some(ref prog) = dl_prog {

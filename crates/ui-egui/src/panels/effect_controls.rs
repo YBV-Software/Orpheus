@@ -1215,11 +1215,14 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 let fit_r = row(bui, "");
                 let mut fit_ui = bui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_max(pos2(fit_r.min.x + 150.0, fit_r.min.y + 2.0), pos2(fit_r.max.x - PROPS_VALUE_R, fit_r.max.y - 2.0)))
+                        .max_rect(Rect::from_min_max(pos2(fit_r.min.x + 150.0, fit_r.min.y), pos2(fit_r.max.x - PROPS_VALUE_R, fit_r.max.y)))
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                let fit_btn = fit_ui.button(tl!("Fit to Frame"));
-                app.auto.add("properties.transform.fitToFrame", fit_btn.rect, tl!("Fit to Frame"));
+                let (fit_box, fit_btn) = fit_ui.allocate_exact_size(vec2(118.0, 26.0), Sense::click());
+                fit_ui.painter().rect_filled(fit_box, 4.0, if fit_btn.hovered() { t.hover } else { t.control_surface });
+                fit_ui.painter().rect_stroke(fit_box, 4.0, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+                fit_ui.painter().text(fit_box.center(), Align2::CENTER_CENTER, tl!("Fit to Frame"), Tokens::ui(12.0), t.text);
+                app.auto.add("properties.transform.fitToFrame", fit_box, tl!("Fit to Frame"));
                 if fit_btn.on_hover_text(tl!("Scale and center clip to fit the sequence frame")).clicked() {
                     actions.push(("clip.setToFrameSize".into(), json!({"clip": clip.0})));
                 }
@@ -1315,7 +1318,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         // speed footer
         bui.add_space(12.0);
         let (br, bresp) = bui.allocate_exact_size(vec2(118.0, 26.0), Sense::click());
-        bui.painter().rect_filled(br, 4.0, if bresp.hovered() { t.hover } else { t.panel_bg });
+        bui.painter().rect_filled(br, 4.0, if bresp.hovered() { t.hover } else { t.control_surface });
         bui.painter().rect_stroke(br, 4.0, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
         bui.painter().text(br.center(), Align2::CENTER_CENTER, tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0)), Tokens::ui(12.0), t.text);
         app.auto.add("properties.speed", br, "Speed");

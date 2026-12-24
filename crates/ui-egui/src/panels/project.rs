@@ -426,25 +426,15 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
     cr.text(pos2(up.max.x + 8.0, head.center().y), Align2::LEFT_CENTER, &crumb, Tokens::ui(fs - 0.5), t.text_dim);
     app.auto.add(&format!("{pre}.breadcrumb"), head, &crumb);
 
-    // search row: field, Find, item count
+    // search row: single clean search field (magnifying glass icon lives inside the input) + item count
     let row = Rect::from_min_size(pos2(rect.min.x + 8.0, head.max.y + 2.0), vec2(rect.width() - 16.0, 24.0));
-    let sw = (row.width() * 0.45).clamp(80.0, 240.0);
+    let sw = (row.width() * 0.52).clamp(90.0, 260.0);
     let search_rect = Rect::from_min_size(row.min, vec2(sw, 22.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(search_rect).id_salt((&pre, "search")));
     let mut q = app.ui.project_search.clone();
     crate::widgets::search_field(&mut child, &mut q, tl!("Search"), search_rect.width(), &t);
     app.ui.project_search = q;
     app.auto.add(&format!("{pre}.search"), search_rect, "Search");
-    let find = Rect::from_min_size(pos2(search_rect.max.x + 8.0, row.min.y), vec2(24.0, 22.0));
-    let fr = ui.interact(find, egui::Id::unique((&pre, "find")), Sense::click()).on_hover_text(tl!("Find…"));
-    app.auto.add(&format!("{pre}.find"), find, "Find…");
-    if fr.hovered() {
-        ui.painter().rect_filled(find, 3.0, t.hover);
-    }
-    icons::paint(ui.painter(), find.shrink(4.0), Icon::Search, t.icon);
-    if fr.clicked() {
-        actions.push(("edit.find".into(), json!({})));
-    }
     let filter = app.ui.project_search.to_ascii_lowercase();
     let total = count_items(app, v.bin);
     let sel = app.session.state.project_selection.len();

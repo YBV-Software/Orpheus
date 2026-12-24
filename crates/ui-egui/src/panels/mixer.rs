@@ -327,8 +327,9 @@ pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     ui.data_mut(|d| d.insert_temp(show_hide_id, show_hide));
     let strips: Vec<TrackId> = seq.strip_ids().into_iter().filter(|id| !app.ui.mixer_hidden.contains(&id.0)).collect();
     let x0 = body.min.x + 18.0;
-    let total = strips.len() as f32 * (STRIP_W + 2.0);
-    let avail = body.max.x - x0 - 2.0;
+    let avail = (body.max.x - 8.0 - x0).max(1.0);
+    let strip_w = ((avail / strips.len().max(1) as f32) - 2.0).clamp(76.0, STRIP_W);
+    let total = strips.len() as f32 * (strip_w + 2.0);
     let (off, sb_h) = strip_scroll(app, ui, body, x0, total, avail, "mixer");
     // strips never get shorter than their controls plus a usable fader: scroll vertically instead
     let need = 4.0 + if app.ui.mixer_fx_open { 10.0 * SLOT_H + 10.0 } else { 0.0 } + 112.0 + 26.0 + 24.0 + 6.0 + 170.0 + 42.0;
@@ -357,11 +358,11 @@ pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(clip));
     cui.set_clip_rect(clip.intersect(ui.clip_rect()));
     for (i, id) in strips.iter().enumerate() {
-        let sx = x0 + i as f32 * (STRIP_W + 2.0) - off;
-        if sx + STRIP_W < clip.min.x || sx > clip.max.x {
+        let sx = x0 + i as f32 * (strip_w + 2.0) - off;
+        if sx + strip_w < clip.min.x || sx > clip.max.x {
             continue;
         }
-        let sr = Rect::from_min_size(pos2(sx, clip.min.y + 2.0 - voff), vec2(STRIP_W, (clip.height() - 4.0).max(need)));
+        let sr = Rect::from_min_size(pos2(sx, clip.min.y + 2.0 - voff), vec2(strip_w, (clip.height() - 4.0).max(need)));
         let is_track = seq.audio_tracks.iter().any(|t| t.id == *id && t.mixer.record_arm);
         let m = if app.ui.mixer_meter_input_only {
             // Meter Input(s) Only: armed tracks show the recording input; other meters are idle

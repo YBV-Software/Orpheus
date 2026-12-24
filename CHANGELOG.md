@@ -2,6 +2,16 @@
 
 All notable changes to **Orpheus** are documented in this file.
 
+## [2.0.1] — 2026-12-24
+
+### Added
+- **Floating AI Bridge Popover:** Moved the AI Bridge controls into a compact floating popover anchored to the top bar so connecting and monitoring AI agents no longer shrinks the timeline workspace.
+- **Standalone `orpheus-mcp` Server & Multi-Client Setup:** Clean stdio JSON-RPC MCP server (`orpheus-mcp`) with one-click client configuration and real installed-app presence detection for **Antigravity** (prioritizing `~/.gemini/config/mcp_config.json`), **Claude Desktop**, and **Cursor**.
+- **Explicit Whisper Language & Missing-Model Handling:** Local Whisper subtitle generation via AI Bridge / MCP now supports an explicit `language` parameter and returns structured `whisper_model_missing` errors when the local model has not been downloaded yet.
+
+### Improved
+- **Unfocused Background Wakeup:** Incoming AI Bridge / MCP commands now trigger `ctx.request_repaint()`, ensuring agent edits execute immediately even while Orpheus is unfocused or behind another window.
+
 ## [2.0.0] — 2026-12-08
 
 ### Added

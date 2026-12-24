@@ -15,10 +15,19 @@ cargo run --release -p filmcraft -- path\to\project.fcproj
 
 # Launch with the JSON-lines control server
 cargo run --release -p filmcraft -- --control 9876
+
+# Standalone stdio MCP server for AI Bridge (Antigravity, Claude Desktop, Cursor)
+cargo run --release -p orpheus-mcp
 ```
 
-- **Windows executable:** `target\release\orpheus.exe`
+- **Windows executables:** `target\release\orpheus.exe` and `target\release\orpheus-mcp.exe`
 - **Quality checks before committing:** `cargo xtask ci` (or `cargo fmt --check`, `cargo clippy`, `cargo xtask layers`, `cargo xtask assets`)
+
+## AI Bridge & MCP (`orpheus-mcp`)
+
+- **Floating AI Bridge Popover:** Open the compact AI Bridge popover from the top bar without shrinking the timeline workspace.
+- **MCP Client Support:** `orpheus-mcp` provides clean stdio JSON-RPC over loopback (`127.0.0.1:47123`) with real app presence detection and one-click config for **Antigravity** (prioritizing `~/.gemini/config/mcp_config.json`), **Claude Desktop**, and **Cursor**.
+- **Background Wakeup & Whisper Subtitles:** Incoming bridge commands wake Orpheus immediately when unfocused (`ctx.request_repaint()`), and local Whisper subtitle actions support an explicit `language` parameter with structured `whisper_model_missing` error reporting.
 
 ## Compatibility & Internal Identifiers
 

@@ -111,9 +111,24 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
             .or_else(|| app.frames.nearest_plan(key, 6))
             .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
             .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
-        match found {
-            Some((k, plan)) => (app.gpu_present(k, &plan).map(|(id, _)| id), Some(k)),
+        let gpu_res = match found {
+            Some((k, plan)) => match app.gpu_present(k, &plan) {
+                Some((id, _)) => (Some(id), Some(k)),
+                None => (None, None),
+            },
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
+        };
+        if gpu_res.0.is_some() {
+            gpu_res
+        } else {
+            // If GPU presentation is unavailable or the first GPU plan hasn't arrived yet,
+            // fall back to / schedule the CPU frame so the Program monitor never stalls on black.
+            let cpu_key = FrameKey { target: cpu_target, ..key };
+            if !playing {
+                app.frames.request(cpu_key, rate.tick_of(frame), scale, &project, 0);
+            }
+            let recent = playing_recent(app, cpu_key, dir);
+            cpu_texture(app, &ctx, &tex_name, cpu_key, &asked, recent, display)
         }
     } else if grid {
         let recent = playing_recent(app, key, dir);
@@ -122,12 +137,14 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
         let recent = playing_recent(app, key, dir);
         cpu_texture(app, &ctx, &tex_name, key, &asked, recent, display)
     };
-    let exact = on_screen == Some(key);
+    let exact = shown.is_some() && on_screen == Some(key);
     if which == Which::Program {
         app.program_shown = on_screen;
     }
-    if !playing && !exact {
+    if !playing && (!exact || shown.is_none()) {
         app.monitor_inexact = true;
+        // Keep polling briefly while the first frame or a seek frame is still decoding.
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
     if playing {
         let clock = if which == Which::Program { &mut app.playback } else { &mut app.source_playback.clock };

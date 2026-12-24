@@ -36,6 +36,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
             "help.quickStart" => tl!("Opens the built-in Quick Start Guide for editing and AI tools."),
             "help.shortcuts" => tl!("Opens the keyboard shortcut editor."),
             "help.revealLogFiles" => tl!("Saves this session's log and shows it in your file manager."),
+            "help.donate" => "Opens the Support / Donate popover in Orpheus.",
             "help.systemCompatibilityReport" => tl!("Shows a report on this computer."),
             "app.about" => tl!("Shows the version and credits in an Orpheus window."),
             "app.checkForUpdates" => tl!("Looks for a newer Orpheus release and offers to update."),

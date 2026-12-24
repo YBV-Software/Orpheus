@@ -23,6 +23,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+mod ai_bridge_server;
 mod app_nap;
 mod appearance;
 mod args;
@@ -535,6 +536,8 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
                 filmcraft_platform::window_theme::sync_titlebar(hwnd, dark, focused);
             }));
         }
+        let mut ai_bridge_rt = ai_bridge_server::AiBridgeRuntime::default();
+        app.hooks.sync_ai_bridge = Some(Box::new(move |enabled, port, ctx| ai_bridge_rt.sync(enabled, port, ctx)));
         app.hooks.pick_open_file = Some(Box::new(|filter: &str, exts: &[&str]| {
             rfd::FileDialog::new()
                 .add_filter(filmcraft_ui_egui::i18n::t(filter), &file_filters::extensions(exts))

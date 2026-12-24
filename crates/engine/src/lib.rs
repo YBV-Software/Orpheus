@@ -1272,6 +1272,29 @@ impl Session {
         n
     }
 
+    /// Collapse every undo step recorded since `mark` into a single undo entry titled `label`.
+    /// Used so multi-step edits (such as an AI Bridge action or batch) revert cleanly in one
+    /// `Ctrl+Z`. Returns the number of collapsed steps (0 if nothing changed since `mark`).
+    pub fn collapse_undo_since(&mut self, mark: UndoMark, label: impl Into<String>) -> usize {
+        if let UndoMark(Some(p)) = mark
+            && !self.history.undo.iter().any(|u| Arc::as_ptr(&u.1) as usize == p)
+        {
+            return 0;
+        }
+        let mut earliest: Option<(Arc<Project>, Option<String>)> = None;
+        let mut n = 0;
+        while self.undo_mark() != mark {
+            let Some((_, prev, origin)) = self.history.undo.pop() else { break };
+            earliest = Some((prev, origin));
+            n += 1;
+        }
+        if let Some((prev, origin)) = earliest {
+            self.history.undo.push((label.into(), prev, origin));
+            self.history.merge_key = None;
+        }
+        n
+    }
+
     /// Edit the active sequence with the edit-algebra context.
     pub fn edit_sequence<R>(&mut self, label: &str, f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>) -> Result<R> {
         self.edit_sequence_as(label, None, f)

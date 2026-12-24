@@ -2,11 +2,10 @@
 //! the left; the Media File settings in the middle (File Name, Location, Preset, Format, then the
 //! Video, Audio, Multiplexer, Captions, Effects and Metadata sections); the preview, Range,
 //! Scaling, the Summary with the estimated file size, and Send to Queue / Export on the right.
-//! Also the Preset Manager (Preset ▸ More presets…) and the header's Quick Export popup.
+//! Also the Preset Manager (Preset ▸ More presets…).
 //!
 //! Every setting lives in [`ExportUi`] (serde, `ui.inspect` / `ui.set {"export": {…}}`) and every
-//! action runs an engine command (`file.exportMedia`, `export.queue.*`, `export.presets.*`,
-//! `export.quick`).
+//! action runs an engine command (`file.exportMedia`, `export.queue.*`, `export.presets.*`).
 //!
 //! Automation ids: `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
@@ -16,15 +15,13 @@
 //! Preset Manager: `presetManager.search`, `presetManager.favoritesOnly`,
 //! `presetManager.item.<name>`, `presetManager.favorite.<name>`, `presetManager.saveName`,
 //! `presetManager.save`, `presetManager.delete`, `presetManager.import`, `presetManager.export`,
-//! `presetManager.ok`, `presetManager.cancel`; Quick Export: `quickExport.path` (the file name),
-//! `quickExport.location` (the folder; opens the save dialog), `quickExport.preset.<name>`,
-//! `quickExport.go`, `quickExport.close`.
+//! `presetManager.ok`, `presetManager.cancel`.
 
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
-    Placement, SampleFormat, Scaling, TextOverlay, builtin_presets, format_bytes,
+    Placement, SampleFormat, Scaling, TextOverlay, format_bytes,
 };
 use filmcraft_engine::time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
@@ -38,7 +35,6 @@ use crate::theme::Tokens;
 mod presets;
 mod preview;
 mod queue;
-mod quick;
 mod settings;
 
 use presets::preset_manager;
@@ -46,7 +42,6 @@ use presets::preset_manager;
 pub(crate) use preview::RANGES;
 use preview::preview_column;
 use queue::queue_column;
-pub use quick::quick_export;
 #[cfg(test)]
 pub(crate) use settings::PARS;
 use settings::settings_column;
@@ -73,10 +68,6 @@ pub struct ExportUi {
     pub for_sequence: Option<u64>,
     /// Preset Manager (None = closed).
     pub manager: Option<PresetManager>,
-    /// Quick Export popup.
-    pub quick_open: bool,
-    pub quick_path: String,
-    pub quick_preset: String,
     /// The sequence and its In/Out marks the Range was last chosen for: when either changes, the
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
     /// the state, so a `ui.set` of other export fields keeps it (and a chosen Range stays).
@@ -97,9 +88,6 @@ impl Default for ExportUi {
             open_sections: vec!["video".into(), "audio".into()],
             for_sequence: None,
             manager: None,
-            quick_open: false,
-            quick_path: String::new(),
-            quick_preset: String::new(),
             range_for: None,
         }
     }

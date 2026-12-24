@@ -243,7 +243,7 @@ pub(super) fn draw_clip(
     // video thumbnails, aspect-correct, below the name band: the head frame, head and tail, or
     // frames side by side across the clip (Show Video Thumbnails in the wrench menu).
     // On wasm32, skip heavy multi-tile thumbnail overdraw while dragging/scrubbing to keep WebGL2 at 60 FPS.
-    if !wasm_fast_drag && kind == TrackKind::Video && app.ui.timeline.show_thumbnails && body.height() > 28.0 && w > 20.0 && it.enabled {
+    if !wasm_fast_drag && kind == TrackKind::Video && app.ui.timeline.show_thumbnails && body.height() > 22.0 && w > 20.0 && it.enabled {
         let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y + name_h), pos2(body.max.x - 1.0, body.max.y - 1.0));
         let aspect = app.session.project.item(it.item).and_then(|pi| match &pi.kind {
             filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| v.width as f32 / v.height as f32),
@@ -251,13 +251,14 @@ pub(super) fn draw_clip(
             _ => None,
         });
         if let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) {
-            let tw = th.height() * aspect;
+            let tw = (th.height() * aspect).max(16.0);
             let cp = p.with_clip_rect(th.intersect(p.clip_rect()));
             let visible = (cp.clip_rect().min.x, cp.clip_rect().max.x);
             let mode = app.ui.timeline.thumbnail_mode;
             let (pps, frozen) = (app.ui.timeline.pps, app.tl.thumb_pps);
             let defer_decode =
                 app.ui.timeline.animating() || matches!(app.tl.drag, Some(super::Drag::Pan { .. } | super::Drag::Scrub { .. } | super::Drag::ZoomBar { .. }));
+            let head_mt = rate.snap(it.source_time_at(it.start));
             for (x, w, offset) in zoomed_thumbnail_tiles(mode, th.min.x, th.max.x, tw, visible, it.duration, rate.frame_duration(), pps, frozen) {
                 let mt = rate.snap(it.source_time_at(it.start + offset));
                 // a multi-camera clip shows its angle's clip
@@ -271,7 +272,11 @@ pub(super) fn draw_clip(
                         Some((inner.item, inner.source_time_at(mt)))
                     })
                     .unwrap_or((it.item, mt));
-                let tex_opt = if defer_decode { app.thumbnail_cached(ctx, thumb_item, mt, 160) } else { app.thumbnail(ctx, thumb_item, mt, 160) };
+                let tex_opt = if defer_decode {
+                    app.thumbnail_cached(ctx, thumb_item, mt, 160)
+                } else {
+                    app.thumbnail(ctx, thumb_item, mt, 160).or_else(|| app.thumbnail_cached(ctx, thumb_item, head_mt, 160))
+                };
                 if let Some((tex, _)) = tex_opt {
                     let r = Rect::from_min_size(pos2(x, th.min.y), vec2(w, th.height()));
                     cp.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

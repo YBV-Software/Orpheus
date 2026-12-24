@@ -178,6 +178,18 @@ impl FilmcraftApp {
                 self.set_workspace(&w);
             }
         }
+        if prev.as_ref().is_none_or(|q| q.ai_bridge != p.ai_bridge) {
+            if !p.ai_bridge.enabled || !p.ai_bridge.ghost_cursors() {
+                self.ghost_cursors.clear();
+            }
+            if let Some(sync) = self.hooks.sync_ai_bridge.as_mut() {
+                match sync(p.ai_bridge.enabled, p.ai_bridge.port, ctx) {
+                    Ok(Some(handle)) => self.ai_bridge.attach(handle),
+                    Ok(None) => self.ai_bridge.detach(None),
+                    Err(e) => self.ai_bridge.detach(Some(e)),
+                }
+            }
+        }
         self.applied_prefs = Some(p);
     }
 

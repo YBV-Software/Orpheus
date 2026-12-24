@@ -428,6 +428,43 @@ pub struct PluginPrefs {
     pub developer_mode: bool,
 }
 
+/// Default loopback port for the Multi-Agent AI Bridge (MCP).
+pub const DEFAULT_AI_BRIDGE_PORT: u16 = 47123;
+
+/// Settings ▸ AI Bridge (MCP).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiBridgePrefs {
+    /// Whether the localhost (`127.0.0.1`) multi-client AI Bridge server is active.
+    pub enabled: bool,
+    /// Execution mode: `"ghost"` (Ghost Cursors Visual Mode) or `"instant"` (Instant Mode).
+    pub mode: String,
+    /// Loopback TCP port (`127.0.0.1:<port>`).
+    pub port: u16,
+}
+
+impl Default for AiBridgePrefs {
+    fn default() -> Self {
+        Self { enabled: false, mode: "ghost".into(), port: DEFAULT_AI_BRIDGE_PORT }
+    }
+}
+
+impl AiBridgePrefs {
+    /// Whether Ghost Cursors visual animation mode is enabled.
+    pub fn ghost_cursors(&self) -> bool {
+        self.mode != "instant"
+    }
+
+    pub fn clamp(&mut self) {
+        if self.port < 1024 {
+            self.port = DEFAULT_AI_BRIDGE_PORT;
+        }
+        if self.mode != "ghost" && self.mode != "instant" {
+            self.mode = "ghost".into();
+        }
+    }
+}
+
 /// Indeterminate Media Timebase choices → frame rates.
 pub fn timebase_rate(v: &str) -> FrameRate {
     match v {

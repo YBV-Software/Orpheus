@@ -1,7 +1,6 @@
 use super::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FileDialog, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile,
-    HardwareEncoding, Multiplexer, MxfVideoCodec, Placement, PresetManager, Rect, Reg, SampleFormat, Sense, TextOverlay, Tokens, apply_preset, is_export_busy,
-    pos2, vec2,
+    HardwareEncoding, Multiplexer, MxfVideoCodec, Placement, PresetManager, Rect, Reg, SampleFormat, TextOverlay, Tokens, apply_preset, is_export_busy, vec2,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -160,11 +159,13 @@ pub(super) fn draft_text(ui: &mut egui::Ui, reg: &mut Reg, id: &str, stored: &st
 }
 
 /// Longest folder tail the link lays out or shows on hover.
+#[cfg(test)]
 pub(super) const MAX_LOCATION_DISPLAY_BYTES: usize = 4096;
 
 /// Keep the tail of a UTF-8 folder name without copying or splitting a codepoint. Project item
 /// names can enter the generated export path, so UI display work must not scale with an arbitrary
 /// imported name.
+#[cfg(test)]
 pub(super) fn location_tail(s: &str) -> (&str, bool) {
     if s.len() <= MAX_LOCATION_DISPLAY_BYTES {
         return (s, false);
@@ -174,43 +175,6 @@ pub(super) fn location_tail(s: &str) -> (&str, bool) {
         start += 1;
     }
     (&s[start..], true)
-}
-
-/// The output folder as a link (folder icon, accent colour, underlined); the caller opens the save
-/// dialog on a click. A path too long for the row loses its start, so the folder's name stays.
-pub(super) fn location_link(ui: &mut egui::Ui, t: &Tokens, folder: &str) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-    let col = if resp.hovered() { t.accent_hover } else { t.accent };
-    crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(14.0, 14.0)), crate::icons::Icon::Folder, col);
-    let room = (r.width() - 22.0).max(0.0);
-    let (folder, truncated) = location_tail(folder);
-    let mut galley = ui.painter().layout_no_wrap(folder.to_string(), Tokens::ui(12.5), col);
-    if galley.size().x > room {
-        let starts: Vec<usize> = folder.char_indices().map(|(i, _)| i).collect();
-        let suffix = if starts.len() > 1 {
-            let mut lo = 1usize;
-            let mut hi = starts.len() - 1;
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let candidate = format!("…{}", &folder[starts[mid]..]);
-                if ui.painter().layout_no_wrap(candidate, Tokens::ui(12.5), col).size().x <= room {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            format!("…{}", &folder[starts[lo]..])
-        } else {
-            "…".into()
-        };
-        galley = ui.painter().layout_no_wrap(suffix, Tokens::ui(12.5), col);
-    }
-    let at = pos2(r.min.x + 20.0, r.center().y - galley.size().y / 2.0);
-    let underline = at.y + galley.size().y;
-    ui.painter().hline(at.x..=at.x + galley.size().x, underline, egui::Stroke::new(1.0, col));
-    ui.painter().galley(at, galley, col);
-    let hover = if truncated { format!("…{folder}") } else { folder.to_string() };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hover)
 }
 
 /// Video > Frame Rate when Match Source is off: up to the high rates a sequence can have (119.88, 120).

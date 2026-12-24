@@ -45,6 +45,9 @@ macro_rules! tlf {
     };
 }
 
+pub mod ai_bridge;
+pub mod ai_bridge_actions;
+pub mod ai_connect;
 pub mod automation;
 pub mod brand;
 pub mod calc;
@@ -60,6 +63,7 @@ pub use dock_ui::area_id as dock_area_id;
 const MAX_THUMB_TEXTURES: usize = 512;
 
 pub mod frames;
+pub mod ghost_cursors;
 pub mod graphics_notice;
 pub mod header;
 pub mod i18n;
@@ -410,6 +414,12 @@ pub struct FilmcraftApp {
     menu_workspaces: (Vec<String>, String),
     /// Last `(dark, focused)` pair pushed to `hooks.sync_titlebar_theme`.
     synced_titlebar: Option<(bool, bool)>,
+    /// Multi-Agent AI Bridge (MCP) runtime state and visual action queue.
+    pub ai_bridge: ai_bridge::AiBridgeState,
+    /// Live Multi-Agent Ghost Cursors overlay state.
+    pub ghost_cursors: ghost_cursors::GhostCursorManager,
+    /// Right-hand AI Mode drawer (one-click MCP connect + built-in direct chat).
+    pub ai_mode: panels::ai_mode::AiModeState,
 }
 
 pub struct GpuState {

@@ -153,6 +153,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("help.systemCompatibilityReport", "System & GPU Info…", ["Help"], None),
     uic!("help.reportIssue", "Report an Issue…", ["Help"], None),
     uic!("help.revealLogFiles", "Reveal Log Files…", ["Help"], None),
+    uic!("help.donate", "Support / Donate…", ["Help"], None),
     uic!("app.checkForUpdates", "Check for Updates…", ["Help"], None),
     uic!("app.about", "About Orpheus", ["Help"], None),
     uic!("app.keyboardShortcuts", "Keyboard Shortcuts…", ["Edit"], Some("Cmd+Alt+K")),
@@ -760,6 +761,10 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         "app.about" => {
             app.dialog = Some(crate::Dialog::About);
+            return Ok(Value::Null);
+        }
+        "help.donate" => {
+            crate::header::open_donate_popover(ctx);
             return Ok(Value::Null);
         }
         "help.quickStart" => {

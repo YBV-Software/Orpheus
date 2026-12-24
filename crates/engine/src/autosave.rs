@@ -182,6 +182,8 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Multi-Agent AI Bridge (MCP) settings.
+    pub ai_bridge: settings::AiBridgePrefs,
 }
 
 impl Default for Preferences {
@@ -209,6 +211,7 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            ai_bridge: Default::default(),
         }
     }
 }
@@ -406,6 +409,7 @@ impl Preferences {
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
         self.labels.sanitize_labels();
         self.appearance.sync_color_theme();
+        self.ai_bridge.clamp();
         self.version = settings::PREFS_VERSION;
     }
 

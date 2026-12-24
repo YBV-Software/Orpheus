@@ -1,4 +1,18 @@
-use super::quick::list_row;
+use super::Tokens;
+
+fn list_row(ui: &mut egui::Ui, t: &Tokens, selected: bool, text: &str, width: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    let bg = if selected {
+        t.accent
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(r, 3.0, bg);
+    ui.painter().text(pos2(r.min.x + 6.0, r.center().y), Align2::LEFT_CENTER, text, Tokens::ui(12.5), if selected { Color32::WHITE } else { t.text });
+    resp
+}
 use super::settings::check;
 use super::{Align2, Color32, FileDialog, FilmcraftApp, Rect, Reg, Sense, Value, apply_preset, json, pos2, preset_key, settings_json, vec2};
 

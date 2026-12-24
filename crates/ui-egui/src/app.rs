@@ -138,6 +138,9 @@ impl FilmcraftApp {
             workspaces,
             menu_workspaces: Default::default(),
             synced_titlebar: None,
+            ai_bridge: Default::default(),
+            ghost_cursors: Default::default(),
+            ai_mode: Default::default(),
         }
     }
 

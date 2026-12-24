@@ -595,7 +595,20 @@ pub(super) static CATEGORIES: &[Category] = &[
         ],
     },
     Category { id: "aiModels", title: "AI Models", rows: &[Row::Custom("aiModelsPanel")] },
+    Category {
+        id: "aiBridge",
+        title: "AI Bridge (MCP)",
+        rows: &[
+            b("aiBridge.enabled", "Enable AI Bridge (MCP)", true),
+            f("aiBridge.mode", "Execution Mode", Kind::Choice(AI_BRIDGE_MODES), true),
+            f("aiBridge.port", "Localhost Port (127.0.0.1)", int(1024.0, 65535.0, ""), true),
+            Row::Custom("aiBridgePanel"),
+        ],
+    },
 ];
+
+/// Execution modes for the Multi-Agent AI Bridge.
+pub const AI_BRIDGE_MODES: &[(&str, &str)] = &[("ghost", "Ghost Cursors (Visual Mode)"), ("instant", "Instant Mode")];
 
 /// Every field of every category (groups flattened), in dialog order.
 pub fn fields() -> Vec<(&'static str, Field)> {

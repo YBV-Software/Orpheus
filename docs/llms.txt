@@ -4,7 +4,7 @@
 
 ## Overview
 
-- **Product:** Orpheus (v2.0.0)
+- **Product:** Orpheus (v2.0.1)
 - **Publisher:** YBV Software ([https://ybv-software.github.io/](https://ybv-software.github.io/))
 - **Technology:** Native Windows desktop application built in Rust
 - **Pricing:** Free ($0 USD) — no subscriptions, no Pro paywall, no watermarks
@@ -14,6 +14,7 @@
 
 - **AI Video Studio (Local Wan 2.2 TI2V-5B + LoRAs):** 100% offline text-to-video (`Create from Text`) and image-to-video (`Animate Image` + Playhead Frame Capture) inside Orpheus with zero cloud fees or subscriptions. Includes Fast 6-step Turbo LoRA (~4x faster rendering), 6 visual style presets (Cinematic, Dark Doc, Cyber Neon, Eerie Mist, High Action, Subtle Motion), camera motion presets (Auto, Slow Push-In, Drone Orbit, FPV Fly-Through, Crash Zoom, Handheld, Static Tripod), Prompt Refiner with 1-click Quick Refine chips, and 1-click insertion onto the timeline.
 - **Smart Hardware Readiness & Render-Time Estimation:** Automatic GPU/VRAM detection (`Optimal`, `Compatible`, and `Limited` badges with clear tooltips) supporting NVIDIA CUDA and AMD/Intel DirectML GPUs (8 GB+ VRAM, 16 GB+ system RAM) and realistic live render-time estimates before generating.
+- **AI Bridge & MCP (`orpheus-mcp`):** Compact floating AI Bridge popover (keeps the timeline full-width) with a clean stdio JSON-RPC MCP server (`orpheus-mcp`), real app presence detection, and one-click client setup for Antigravity (`~/.gemini/config/mcp_config.json` priority), Claude Desktop, and Cursor. Unfocused background wakeup (`ctx.request_repaint()`) executes agent edits immediately even when Orpheus is in the background, and local Whisper subtitles support explicit `language` selection with structured `whisper_model_missing` handling.
 - **Audio & Text AI (Local Whisper, Auto-Cut, Viral Clips, Audio Enhance):** Offline Whisper speech-to-text captions on GPU or CPU with zero minute caps (Bold Pop-In, Reels, Standard styles + `.srt` export), 1-click Auto-Cut Silence, Viral Clips Finder, and local Audio Enhance.
 - **Video & Visuals AI (VOD Chapterizer, Auto Reframe, Smart Triggers, BG Removal):** Automated VOD game chapter segmentation (CLIP ViT-B/32 visual memory + HUD OCR + batch MP4 / NLE XML chapter export), smart 9:16 vertical reframing for Shorts/Reels/TikTok, Smart Triggers, and local Background Removal.
 - **Multi-Track Editing & Color Grading (Studio Mode):** Unlimited-length GPU-accelerated Rust timeline with live color grading, transitions, visual effects, and hardware-accelerated playback.
@@ -25,14 +26,14 @@
 - **Processor:** Modern 4-core Intel or AMD CPU
 - **Memory:** 8 GB RAM for core editing & Whisper subtitles (16 GB+ system RAM required for 4K and AI Video Studio)
 - **Graphics:** Vulkan or DirectX 12 compatible GPU for hardware acceleration and GPU subtitles (CPU fallback included); 8 GB+ VRAM (NVIDIA CUDA or AMD/Intel DirectML) recommended for local AI Video Studio (Wan 2.2 TI2V-5B)
-- **Installer:** `Orpheus-v2.0.0-Setup.exe` (Windows x64)
+- **Installer:** `Orpheus-v2.0.1-Setup.exe` (Windows x64)
 - **Internet Connection:** Not required after optional one-time local AI model downloads
 
 ## Official Links
 
 - **Live Documentation & Product Site:** https://ybv-software.github.io/Orpheus/
 - **GitHub Repository:** https://github.com/YBV-Software/Orpheus
-- **Latest Release (v2.0.0):** https://github.com/YBV-Software/Orpheus/releases/tag/v2.0.0
-- **Direct Windows Installer:** https://github.com/YBV-Software/Orpheus/releases/download/v2.0.0/Orpheus-v2.0.0-Setup.exe
+- **Latest Release (v2.0.1):** https://github.com/YBV-Software/Orpheus/releases/tag/v2.0.1
+- **Direct Windows Installer:** https://github.com/YBV-Software/Orpheus/releases/download/v2.0.1/Orpheus-v2.0.1-Setup.exe
 - **Issue Tracker:** https://github.com/YBV-Software/Orpheus/issues
 - **YBV Software Hub:** https://ybv-software.github.io/

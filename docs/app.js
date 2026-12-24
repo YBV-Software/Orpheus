@@ -184,202 +184,457 @@
   }
 
   // =========================================================================
-  // 3. Interactive Orpheus Workspace Tabs (Preloaded Real Screenshots)
+  // 3. Full-Width Interface Showcase (Pill Tabs, Fallback & Lightbox)
   // =========================================================================
-  function initWorkspaceTabs() {
-    const MODES = {
+  function initShowcase() {
+    const VIEWS = {
       studio: {
-        src: "assets/orpheus-studio-mode.jpg",
-        alt: "Orpheus Studio Mode desktop workspace showing Project bin, Program monitor, local Auto Subtitles, Auto-Cut Silence controls, and multi-track timeline",
-        file: "Studio Mode \u2022 Main_Edit.orph",
-        chip: "STUDIO MODE \u2022 MULTI-TRACK + LOCAL AI",
-        desc: "Real Windows screenshot \u2014 Auto Subtitles & Auto-Cut Silence running locally",
+        src: "assets/screenshots/studio-mode.png",
+        alt: "Orpheus Studio Mode desktop workspace with multi-track timeline, color grading, local Auto Subtitles, and GPU export",
+        title: "Studio Mode",
+        chip: "STUDIO MODE",
+        desc: "Full multi-track NLE workspace with offline Whisper captions, silence cut, and GPU MP4 export",
       },
       creator: {
-        src: "assets/orpheus-creator-mode.jpg",
-        alt: "Orpheus Creator Mode showing AI prompt bar, smart 9:16 vertical framing, local Auto Subtitles, and bold title hooks",
-        file: "Creator Mode \u2022 Vertical_Clips.orph",
-        chip: "CREATOR MODE \u2022 9:16 CLIPS & HOOKS",
-        desc: "Convert widescreen footage into vertical clips with local subtitles and title hooks",
-      },
-      import: {
-        src: "assets/orpheus-import.jpg",
-        alt: "Orpheus Media Import screen showing drag-and-drop file dropzone and starter media bin",
-        file: "Media Import \u2022 Drag & Drop Local Files",
-        chip: "MEDIA IMPORT \u2022 INSTANT LOCAL INGEST",
-        desc: "Drop MP4, MOV, MKV, WAV, or PNG files straight from disk with zero cloud upload",
-      },
-      home: {
-        src: "assets/orpheus-home.jpg",
-        alt: "Orpheus Home Screen showing Creator Mode, Studio Mode, and Recent Projects",
-        file: "Home \u2022 Pick Creator or Studio Mode",
-        chip: "HOME SCREEN \u2022 CREATOR & STUDIO MODES",
-        desc: "Jump straight into Creator Mode for quick clips or Studio Mode for full editing",
+        src: "assets/screenshots/creator-mode.png",
+        alt: "Orpheus Creator Mode showing redesigned 9:16 vertical Shorts workflow, smart reframing, and bold animated captions",
+        title: "Creator Mode (Shorts)",
+        chip: "CREATOR MODE (SHORTS)",
+        desc: "Redesigned 9:16 vertical Shorts workflow with smart reframing, auto captions, and punchy hooks",
       },
     };
 
-    Object.values(MODES).forEach((m) => {
-      const preload = new Image();
-      preload.src = m.src;
-    });
+    const tabs = Array.from(document.querySelectorAll("[data-showcase-tab]"));
+    const slides = Array.from(document.querySelectorAll("[data-showcase-slide]"));
+    const stagePanel = document.getElementById("showcase-stage");
+    const chipEl = document.getElementById("showcase-chip");
+    const descEl = document.getElementById("showcase-desc");
+    const zoomTrigger = document.getElementById("showcase-zoom-trigger");
 
-    const tabs = Array.from(document.querySelectorAll("[data-mode]"));
-    const img = document.getElementById("app-stage-img");
-    const fileLabel = document.getElementById("window-file-label");
-    const chip = document.getElementById("stage-mode-chip");
-    const desc = document.getElementById("stage-mode-desc");
-    const panel = document.getElementById("app-stage-panel");
+    const lightbox = document.getElementById("showcase-lightbox");
+    const lightboxImg = document.getElementById("lightbox-img");
+    const lightboxTitle = document.getElementById("lightbox-title");
+    const lightboxDesc = document.getElementById("lightbox-desc");
+    const lightboxClose = document.getElementById("lightbox-close");
+    const lightboxFallback = document.getElementById("lightbox-fallback");
+    const lightboxFallbackTitle = document.getElementById("lightbox-fallback-title");
+    const lightboxFallbackHint = document.getElementById("lightbox-fallback-hint");
 
-    if (!tabs.length || !img) {
+    if (!tabs.length || !slides.length) {
       return;
     }
 
-    function activateMode(modeKey) {
-      const mode = MODES[modeKey];
-      if (!mode) {
+    let activeKey = "studio";
+    let lightboxOpen = false;
+    let lightboxHideTimer = null;
+
+    // Detect missing placeholder screenshots cleanly so the 1920x1080 note is shown
+    slides.forEach((slide) => {
+      const img = slide.querySelector("img");
+      if (!img) {
+        slide.classList.add("is-missing");
         return;
       }
 
+      const markMissing = () => slide.classList.add("is-missing");
+      const markLoaded = () => slide.classList.remove("is-missing");
+
+      img.addEventListener("error", markMissing);
+      img.addEventListener("load", markLoaded);
+
+      if (img.complete && img.naturalWidth === 0) {
+        markMissing();
+      }
+    });
+
+    function activateView(key) {
+      const view = VIEWS[key];
+      if (!view) {
+        return;
+      }
+      activeKey = key;
+
       tabs.forEach((tab) => {
-        const active = tab.getAttribute("data-mode") === modeKey;
-        tab.classList.toggle("is-active", active);
-        tab.setAttribute("aria-selected", String(active));
-        if (active && panel) {
-          panel.setAttribute("aria-labelledby", tab.id);
+        const isActive = tab.getAttribute("data-showcase-tab") === key;
+        tab.classList.toggle("is-active", isActive);
+        tab.setAttribute("aria-selected", String(isActive));
+        tab.tabIndex = isActive ? 0 : -1;
+        if (isActive && stagePanel) {
+          stagePanel.setAttribute("aria-labelledby", tab.id);
         }
       });
 
-      img.src = mode.src;
-      img.alt = mode.alt;
-      if (fileLabel) fileLabel.textContent = mode.file;
-      if (chip) chip.textContent = mode.chip;
-      if (desc) desc.textContent = mode.desc;
+      slides.forEach((slide) => {
+        const isActive = slide.getAttribute("data-showcase-slide") === key;
+        slide.classList.toggle("is-active", isActive);
+      });
+
+      if (chipEl) chipEl.textContent = view.chip;
+      if (descEl) descEl.textContent = view.desc;
+      if (zoomTrigger) {
+        zoomTrigger.setAttribute("aria-label", `Inspect ${view.title} screenshot at full size`);
+      }
     }
 
-    tabs.forEach((tab) => {
+    tabs.forEach((tab, index) => {
       tab.addEventListener("click", () => {
-        activateMode(tab.getAttribute("data-mode"));
+        activateView(tab.getAttribute("data-showcase-tab"));
+      });
+
+      tab.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") {
+          return;
+        }
+        event.preventDefault();
+        const delta = event.key === "ArrowRight" ? 1 : -1;
+        const nextTab = tabs[(index + delta + tabs.length) % tabs.length];
+        activateView(nextTab.getAttribute("data-showcase-tab"));
+        nextTab.focus();
       });
     });
+
+    function openLightbox() {
+      if (!lightbox) {
+        return;
+      }
+      const view = VIEWS[activeKey];
+      const activeSlide = slides.find((s) => s.getAttribute("data-showcase-slide") === activeKey);
+      const isMissing = !activeSlide || activeSlide.classList.contains("is-missing");
+
+      if (lightboxHideTimer) {
+        window.clearTimeout(lightboxHideTimer);
+        lightboxHideTimer = null;
+      }
+
+      if (lightboxTitle) lightboxTitle.textContent = view.chip;
+      if (lightboxDesc) lightboxDesc.textContent = view.desc;
+
+      if (lightboxImg && lightboxFallback) {
+        if (isMissing) {
+          lightboxImg.hidden = true;
+          lightboxImg.removeAttribute("src");
+          lightboxFallback.hidden = false;
+          if (lightboxFallbackTitle) lightboxFallbackTitle.textContent = view.title;
+          if (lightboxFallbackHint) {
+            lightboxFallbackHint.innerHTML = `Drop a <code>1920\u00D71080</code> PNG capture at <code>${view.src}</code>`;
+          }
+        } else {
+          lightboxFallback.hidden = true;
+          lightboxImg.hidden = false;
+          lightboxImg.src = view.src;
+          lightboxImg.alt = view.alt;
+        }
+      }
+
+      lightboxOpen = true;
+      lightbox.hidden = false;
+      document.body.style.overflow = "hidden";
+      void lightbox.offsetWidth;
+      lightbox.classList.add("is-open");
+
+      if (lightboxClose) {
+        lightboxClose.focus();
+      }
+    }
+
+    function closeLightbox(restoreFocus = true) {
+      if (!lightbox || !lightboxOpen) {
+        return;
+      }
+      lightboxOpen = false;
+      lightbox.classList.remove("is-open");
+      document.body.style.overflow = "";
+
+      const delay = prefersReducedMotion ? 0 : 220;
+      lightboxHideTimer = window.setTimeout(() => {
+        if (!lightboxOpen) {
+          lightbox.hidden = true;
+        }
+      }, delay);
+
+      if (restoreFocus && zoomTrigger) {
+        zoomTrigger.focus();
+      }
+    }
+
+    if (zoomTrigger) {
+      zoomTrigger.addEventListener("click", openLightbox);
+    }
+
+    if (lightboxClose) {
+      lightboxClose.addEventListener("click", () => closeLightbox(true));
+    }
+
+    if (lightbox) {
+      lightbox.querySelectorAll("[data-lightbox-close]").forEach((el) => {
+        el.addEventListener("click", () => closeLightbox(true));
+      });
+    }
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && lightboxOpen) {
+        closeLightbox(true);
+      }
+    });
+
+    activateView(activeKey);
   }
 
   // =========================================================================
-  // 4. Interactive Timeline Preview
+  // 4. Scroll-Triggered "What's New" Floating Card
   // =========================================================================
-  function initTimelineScrubber() {
-    const range = document.getElementById("timeline-scrubber");
-    const playhead = document.getElementById("scrub-playhead");
-    const tcEl = document.getElementById("scrubber-timecode");
-    const statePill = document.getElementById("scrubber-state-pill");
-    const captionEl = document.getElementById("live-caption-text");
-    const silenceBtn = document.getElementById("silence-toggle");
-    const savedMetric = document.getElementById("saved-metric");
-    const tracksEl = document.getElementById("scrub-tracks");
-    const nextCutBtn = document.getElementById("next-cut-btn");
-
-    if (!range || !playhead) {
+  function initWhatsNew() {
+    const card = document.getElementById("whats-new-card");
+    const closeBtn = document.getElementById("whats-new-close");
+    if (!card) {
       return;
     }
 
-    let autoCutEnabled = true;
+    const STORAGE_KEY = "orpheus_whats_new_dismissed_v2";
+    const SCROLL_THRESHOLD = 300;
 
-    const SILENCE_SPANS = [
-      [170, 260],
-      [480, 590],
-      [770, 850],
-    ];
-
-    const CUT_POINTS = [215, 350, 535, 675, 810, 915];
-
-    const CAPTIONS = [
-      { max: 170, text: "\u201CWelcome back \u2014 edit YouTube videos, podcasts, or quick clips right on your PC.\u201D" },
-      { max: 260, silence: true, text: "[Silent pause spotted \u2014 automatically trimmed by Auto-Cut Silence]" },
-      { max: 480, text: "\u201CSmooth scrubbing across long edits, podcasts, or quick clips.\u201D" },
-      { max: 590, silence: true, text: "[Long break detected \u2014 removed cleanly with natural breathing room]" },
-      { max: 770, text: "\u201CAuto Subtitles generated locally on your computer with zero internet needed.\u201D" },
-      { max: 850, silence: true, text: "[Quiet gap skipped automatically to keep pacing tight]" },
-      { max: 1001, text: "\u201CReady to export a crisp, watermark-free MP4 directly from Orpheus.\u201D" },
-    ];
-
-    const SAMPLE_TOTAL_SECONDS = 3200;
-
-    function formatTimecode(permille) {
-      const totalSeconds = Math.round((permille / 1000) * SAMPLE_TOTAL_SECONDS);
-      const hrs = Math.floor(totalSeconds / 3600);
-      const mins = Math.floor((totalSeconds % 3600) / 60);
-      const secs = totalSeconds % 60;
-      const pad = (n) => String(n).padStart(2, "0");
-      return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+    let dismissed = false;
+    try {
+      dismissed = window.localStorage.getItem(STORAGE_KEY) === "1";
+    } catch {
+      dismissed = false;
     }
 
-    function updateScrubber(val) {
-      const num = Math.min(1000, Math.max(0, Number(val) || 0));
-      const pct = (num / 10).toFixed(1);
-      playhead.style.left = `calc((100% - 48px) * ${(num / 1000).toFixed(4)})`;
-
-      const tc = formatTimecode(num);
-      if (tcEl) tcEl.textContent = tc;
-
-      const inSilence = SILENCE_SPANS.some(([start, end]) => num >= start && num <= end);
-      if (statePill) {
-        if (inSilence) {
-          statePill.textContent = autoCutEnabled ? "PAUSE CUT" : "SILENT PAUSE";
-          statePill.classList.add("is-silence");
-        } else {
-          statePill.textContent = "SPEAKING";
-          statePill.classList.remove("is-silence");
-        }
-      }
-
-      const cue = CAPTIONS.find((c) => num <= c.max) || CAPTIONS[CAPTIONS.length - 1];
-      if (captionEl) {
-        if (cue.silence && !autoCutEnabled) {
-          captionEl.textContent = "[Silent pause kept \u2014 turn on Auto-Cut Silence to trim it automatically]";
-        } else {
-          captionEl.textContent = cue.text;
-        }
-      }
-
-      range.setAttribute("aria-valuetext", `${tc} (${pct}%)`);
+    if (dismissed) {
+      card.hidden = true;
+      return;
     }
 
-    range.addEventListener("input", (event) => {
-      updateScrubber(event.target.value);
-    });
+    let rafId = null;
 
-    if (silenceBtn) {
-      silenceBtn.addEventListener("click", () => {
-        autoCutEnabled = !autoCutEnabled;
-        silenceBtn.classList.toggle("is-active", autoCutEnabled);
-        silenceBtn.setAttribute("aria-pressed", String(autoCutEnabled));
-        const labelSpan = silenceBtn.querySelector("span:last-child");
-        if (labelSpan) {
-          labelSpan.textContent = autoCutEnabled ? "Auto-Cut Silence: ON" : "Auto-Cut Silence: OFF";
+    function syncVisibility() {
+      rafId = null;
+      if (dismissed) {
+        return;
+      }
+      const shouldShow = window.scrollY > SCROLL_THRESHOLD;
+      card.classList.toggle("is-visible", shouldShow);
+      card.setAttribute("aria-hidden", String(!shouldShow));
+    }
+
+    function onScroll() {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(syncVisibility);
+      }
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    syncVisibility();
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        dismissed = true;
+        card.classList.remove("is-visible");
+        card.setAttribute("aria-hidden", "true");
+        try {
+          window.localStorage.setItem(STORAGE_KEY, "1");
+        } catch {
+          // Ignore storage errors in restricted browsing modes
         }
-        if (tracksEl) {
-          tracksEl.classList.toggle("is-silence-off", !autoCutEnabled);
-        }
-        if (savedMetric) {
-          savedMetric.textContent = autoCutEnabled ? "3 pauses removed" : "All pauses kept";
-        }
-        updateScrubber(range.value);
+        window.removeEventListener("scroll", onScroll);
       });
     }
-
-    if (nextCutBtn) {
-      nextCutBtn.addEventListener("click", () => {
-        const current = Number(range.value) || 0;
-        const next = CUT_POINTS.find((pt) => pt > current + 8) ?? CUT_POINTS[0];
-        range.value = String(next);
-        updateScrubber(next);
-      });
-    }
-
-    updateScrubber(range.value);
   }
 
   // =========================================================================
-  // 5. Spotlight Surfaces & Product Rail ScrollSpy
+  // 5. Custom Animated Timeline Playhead Scroll Indicator
+  // =========================================================================
+  function initScrollProgress() {
+    const rail = document.getElementById("timeline-scroll-rail");
+    const track = document.getElementById("timeline-rail-track");
+    const fill = document.getElementById("timeline-rail-fill");
+    const head = document.getElementById("timeline-rail-head");
+    const tcEl = document.getElementById("timeline-rail-tc");
+
+    if (!rail) {
+      return;
+    }
+
+    let targetRatio = 0;
+    let currentRatio = 0;
+    let rafId = null;
+    let idleTimer = null;
+    let isDragging = false;
+    let isHovered = false;
+
+    function readScrollRatio() {
+      const doc = document.documentElement;
+      const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+      return maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
+    }
+
+    function formatTimecode(ratio) {
+      const totalSec = Math.round(ratio * 60);
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+
+    function paint(ratio) {
+      if (fill) {
+        fill.style.transform = `translateX(-50%) scaleY(${ratio.toFixed(4)})`;
+      }
+      if (head && track) {
+        const trackH = track.clientHeight || 1;
+        const headHalf = (head.offsetHeight || 4) / 2;
+        const y = ratio * trackH;
+        head.style.transform = `translate3d(-50%, ${(y - headHalf).toFixed(2)}px, 0)`;
+      }
+      const tc = formatTimecode(ratio);
+      if (tcEl) {
+        tcEl.textContent = tc;
+      }
+      rail.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+      rail.setAttribute("aria-valuetext", tc);
+    }
+
+    function tick() {
+      rafId = null;
+      if (prefersReducedMotion || isDragging) {
+        currentRatio = targetRatio;
+        paint(currentRatio);
+        return;
+      }
+      const delta = targetRatio - currentRatio;
+      if (Math.abs(delta) < 0.0004) {
+        currentRatio = targetRatio;
+        paint(currentRatio);
+        return;
+      }
+      currentRatio += delta * 0.18;
+      paint(currentRatio);
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    function requestTick() {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }
+
+    function pulseActive() {
+      if (!rail) {
+        return;
+      }
+      rail.classList.add("is-active");
+      if (idleTimer) {
+        window.clearTimeout(idleTimer);
+      }
+      idleTimer = window.setTimeout(() => {
+        if (!isHovered && !isDragging) {
+          rail.classList.remove("is-active");
+        }
+      }, 1000);
+    }
+
+    function onScroll() {
+      targetRatio = readScrollRatio();
+      pulseActive();
+      requestTick();
+    }
+
+    function scrollToClientY(clientY, smooth) {
+      if (!track) {
+        return;
+      }
+      const rect = track.getBoundingClientRect();
+      if (rect.height <= 0) {
+        return;
+      }
+      const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      const doc = document.documentElement;
+      const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+      const destY = ratio * maxScroll;
+      targetRatio = ratio;
+      if (smooth && !prefersReducedMotion) {
+        window.scrollTo({ top: destY, behavior: "smooth" });
+      } else {
+        window.scrollTo({ top: destY, behavior: "instant" });
+      }
+      requestTick();
+    }
+
+    if (rail) {
+      rail.addEventListener("pointerenter", () => {
+        isHovered = true;
+      });
+      rail.addEventListener("pointerleave", () => {
+        isHovered = false;
+      });
+
+      rail.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.preventDefault();
+        isDragging = true;
+        rail.classList.add("is-dragging", "is-active");
+        if (rail.setPointerCapture) {
+          rail.setPointerCapture(event.pointerId);
+        }
+        scrollToClientY(event.clientY, false);
+      });
+
+      rail.addEventListener("pointermove", (event) => {
+        if (!isDragging) {
+          return;
+        }
+        scrollToClientY(event.clientY, false);
+      });
+
+      const endDrag = (event) => {
+        if (!isDragging) {
+          return;
+        }
+        isDragging = false;
+        rail.classList.remove("is-dragging");
+        if (rail.releasePointerCapture && rail.hasPointerCapture && rail.hasPointerCapture(event.pointerId)) {
+          rail.releasePointerCapture(event.pointerId);
+        }
+        pulseActive();
+      };
+
+      rail.addEventListener("pointerup", endDrag);
+      rail.addEventListener("pointercancel", endDrag);
+
+      rail.addEventListener("keydown", (event) => {
+        const doc = document.documentElement;
+        const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+        let next = null;
+        if (event.key === "ArrowDown" || event.key === "PageDown") {
+          next = Math.min(1, targetRatio + 0.1);
+        } else if (event.key === "ArrowUp" || event.key === "PageUp") {
+          next = Math.max(0, targetRatio - 0.1);
+        } else if (event.key === "Home") {
+          next = 0;
+        } else if (event.key === "End") {
+          next = 1;
+        }
+        if (next !== null) {
+          event.preventDefault();
+          window.scrollTo({ top: next * maxScroll, behavior: prefersReducedMotion ? "instant" : "smooth" });
+        }
+      });
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", () => {
+      targetRatio = readScrollRatio();
+      paint(currentRatio);
+    }, { passive: true });
+
+    targetRatio = readScrollRatio();
+    currentRatio = targetRatio;
+    paint(currentRatio);
+  }
+
+  // =========================================================================
+  // 6. Spotlight Surfaces & Product Rail ScrollSpy
   // =========================================================================
   function initSpotlights() {
     const els = Array.from(document.querySelectorAll("[data-spotlight]"));
@@ -447,8 +702,9 @@
   // =========================================================================
   initDonations();
   initTrustDrawer();
-  initWorkspaceTabs();
-  initTimelineScrubber();
+  initShowcase();
+  initWhatsNew();
+  initScrollProgress();
   initSpotlights();
   initRailScrollSpy();
 })();

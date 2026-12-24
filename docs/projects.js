@@ -13,10 +13,10 @@ window.YBV_DONATION_GOAL = {
 
 window.ORPHEUS_RELEASE = {
   name: "Orpheus",
-  version: "v2.0.0",
-  installerFilename: "Orpheus-v2.0.0-Setup.exe",
-  downloadUrl: "https://github.com/YBV-Software/Orpheus/releases/download/v2.0.0/Orpheus-v2.0.0-Setup.exe",
-  releaseTagUrl: "https://github.com/YBV-Software/Orpheus/releases/tag/v2.0.0",
+  version: "v2.0.1",
+  installerFilename: "Orpheus-v2.0.1-Setup.exe",
+  downloadUrl: "https://github.com/YBV-Software/Orpheus/releases/download/v2.0.1/Orpheus-v2.0.1-Setup.exe",
+  releaseTagUrl: "https://github.com/YBV-Software/Orpheus/releases/tag/v2.0.1",
   repoUrl: "https://github.com/YBV-Software/Orpheus",
   hubUrl: "https://ybv-software.github.io/",
 };

@@ -98,7 +98,13 @@ pub struct HostHooks {
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
     /// Synchronise the native OS window title bar with the app's `(dark, focused)` state.
     pub sync_titlebar_theme: Option<Box<dyn FnMut(bool, bool)>>,
+    /// Start, restart, or stop the native `127.0.0.1` Multi-Agent AI Bridge TCP server when
+    /// Settings ▸ AI Bridge (MCP) changes.
+    pub sync_ai_bridge: Option<AiBridgeSyncFn>,
 }
+
+/// Host callback that reconciles the local loopback AI Bridge server with `(enabled, port)`.
+pub type AiBridgeSyncFn = Box<dyn FnMut(bool, u16, &egui::Context) -> Result<Option<crate::ai_bridge::AiBridgeServerHandle>, String>>;
 
 /// What [`HostHooks::clipboard_media`] found on the system clipboard.
 pub enum ClipboardMedia {

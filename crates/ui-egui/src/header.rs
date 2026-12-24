@@ -47,7 +47,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     x = home.max.x + 16.0;
     // Mode tabs (14 pt; active = primary text with a 2 pt underline under the label)
-    for (m, label, shown) in [(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit")), (Mode::Export, "Export", tl!("Export"))] {
+    // Export lives in the primary blue CTA button on the right to avoid duplicate top chrome.
+    for (m, label, shown) in [(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit"))] {
         let active = app.ui.mode == m;
         let galley = p.layout_no_wrap(shown.to_string(), Tokens::ui(14.0), if active { t.tab_text_active } else { t.tab_text });
         let r = Rect::from_min_size(pos2(x - 6.0, rect.min.y + 6.0), vec2(galley.size().x + 12.0, rect.height() - 12.0));
@@ -86,20 +87,19 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let exp_g = p.layout_no_wrap(exp_label.to_string(), Tokens::semibold(12.5), Color32::WHITE);
     let exp_w = exp_g.size().x + 32.0;
     let exp_r = Rect::from_min_size(pos2(rx - exp_w, rect.center().y - 13.0), vec2(exp_w, 26.0));
-    let exp_resp = ui.interact(exp_r, egui::Id::unique("hdr-quick-export"), Sense::click()).on_hover_text(tl!("Quick Export"));
-    app.auto.add("header.quickExport", exp_r, exp_label);
-    let exp_bg = if app.ui.export.quick_open || exp_resp.hovered() { t.accent_hover } else { t.accent };
+    let exp_resp = ui.interact(exp_r, egui::Id::unique("hdr-export"), Sense::click()).on_hover_text(tl!("Export"));
+    app.auto.add("header.export", exp_r, exp_label);
+    let exp_bg = if app.ui.mode == Mode::Export || exp_resp.hovered() { t.accent_hover } else { t.accent };
     p.rect_filled(exp_r, 6.0, exp_bg);
     icons::paint(&p, Rect::from_center_size(pos2(exp_r.min.x + 14.0, exp_r.center().y), vec2(13.0, 13.0)), Icon::Export, Color32::WHITE);
     p.galley(pos2(exp_r.min.x + 25.0, exp_r.center().y - exp_g.size().y / 2.0), exp_g, Color32::WHITE);
     if exp_resp.clicked() {
-        app.ui.export.quick_open = !app.ui.export.quick_open;
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("quick-export-toggled"), true));
+        toggle_export_mode(app);
     }
-    crate::panels::export_mode::quick_export(app, ui.ctx(), pos2(exp_r.max.x - 340.0, rect.max.y + 4.0));
     rx = exp_r.min.x - 8.0;
-    let donate_r = draw_donate_pill(app, ui, &p, &t, rx, rect.center().y);
-    rx = donate_r.min.x - 6.0;
+    // Donate moved to Help ▸ Support / Donate… so it doesn't compete with Export; still render
+    // its popover when opened from the Help menu.
+    draw_donate_popover(app, ui.ctx(), exp_r, &t);
 
     let mut btn = |ui: &mut egui::Ui, icon: Icon, id: &str, tip: &str, app: &mut FilmcraftApp| -> egui::Response {
         let r = Rect::from_center_size(pos2(rx - 14.0, rect.center().y), vec2(28.0, 28.0));
@@ -112,6 +112,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         icons::paint(ui.painter(), r.shrink(6.0), icon, if resp.hovered() { t.text } else { t.text_dim });
         resp
     };
+    if btn(ui, Icon::Gear, "settings", tl!("Preferences"), app).clicked() {
+        let _ = crate::panels::settings::open(app, "general");
+    }
     if btn(ui, Icon::Fullscreen, "fullscreen", tl!("Full screen"), app).clicked() {
         let fs = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
@@ -133,15 +136,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     app.auto.add("header.workspaceName", ws_resp.rect, &ws);
     {
         let sw_rect = paint_experience_switcher(app, ui, pos2(rx - 6.0, rect.center().y), true, &t);
+        let ai_rect = crate::panels::ai_mode::paint_header_pill(app, ui, sw_rect.min.x - 8.0, rect.center().y, &t);
         // Vertical divider between the menu bar (Help) and the project title.
-        if app.ui.show_menu_bar && left_end + 16.0 < sw_rect.min.x {
+        if app.ui.show_menu_bar && left_end + 16.0 < ai_rect.min.x {
             let div2_x = left_end + 8.0;
             p.line_segment([pos2(div2_x, rect.min.y + 9.0), pos2(div2_x, rect.max.y - 9.0)], Stroke::new(1.0, t.separator));
         }
         // Localized menus and user titles can be wider than English. Truncate the title first on narrow windows
-        // so the Creator/Studio switcher and Export button stay visible.
+        // so the AI Mode pill, Creator/Studio switcher and Export button stay visible.
         let left = left_end + if app.ui.show_menu_bar { 18.0 } else { 12.0 };
-        let right = sw_rect.min.x - 12.0;
+        let right = ai_rect.min.x - 12.0;
         if right > left + 24.0 {
             let mut job = egui::text::LayoutJob::simple_singleline(title, Tokens::ui(14.0), t.tab_text_active);
             job.wrap.max_width = (right - left).max(1.0);
@@ -227,8 +231,9 @@ fn show_creator_header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t:
         p.with_clip_rect(title_clip).galley(pos2(x, rect.center().y - tg.size().y / 2.0), tg, t.tab_text_active);
     }
 
-    // Center: Creator / Studio switcher
-    let _sw = paint_experience_switcher(app, ui, rect.center(), false, t);
+    // Center: AI Mode pill immediately left of the Creator / Studio switcher
+    let sw = paint_experience_switcher(app, ui, rect.center(), false, t);
+    let _ai = crate::panels::ai_mode::paint_header_pill(app, ui, sw.min.x - 8.0, rect.center().y, t);
 
     // Right: Export button (primary accent) + Save + Appearance
     let exp_label = tl!("Export");
@@ -242,14 +247,26 @@ fn show_creator_header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t:
     icons::paint(&p, Rect::from_center_size(pos2(exp_r.min.x + 14.0, exp_r.center().y), vec2(13.0, 13.0)), Icon::Export, Color32::WHITE);
     p.galley(pos2(exp_r.min.x + 25.0, exp_r.center().y - exp_g.size().y / 2.0), exp_g, Color32::WHITE);
     if exp_resp.clicked() {
-        app.ui.mode = if app.ui.mode == Mode::Export { Mode::Edit } else { Mode::Export };
+        toggle_export_mode(app);
     }
 
-    // Save button to the left of Export
+    // Settings vector gear right before Export in the top-right utility cluster
+    let gear_r = Rect::from_center_size(pos2(exp_r.min.x - 20.0, rect.center().y), vec2(26.0, 26.0));
+    let gear_resp = ui.interact(gear_r, egui::Id::unique("hdr-creator-settings-gear"), Sense::click()).on_hover_text(tl!("Preferences"));
+    app.auto.add("header.settings", gear_r, "Preferences");
+    if gear_resp.hovered() {
+        p.rect_filled(gear_r, 4.0, t.hover);
+    }
+    icons::paint(&p, gear_r.shrink(5.0), Icon::Gear, if gear_resp.hovered() { t.text } else { t.text_dim });
+    if gear_resp.clicked() {
+        let _ = crate::panels::settings::open(app, "general");
+    }
+
+    // Save button to the left of Settings
     let save_label = tl!("Save");
     let save_g = p.layout_no_wrap(save_label.to_string(), Tokens::ui(12.0), t.text);
     let save_w = save_g.size().x + 20.0;
-    let save_r = Rect::from_min_size(pos2(exp_r.min.x - save_w - 8.0, rect.center().y - 13.0), vec2(save_w, 26.0));
+    let save_r = Rect::from_min_size(pos2(gear_r.min.x - save_w - 8.0, rect.center().y - 13.0), vec2(save_w, 26.0));
     let save_resp = ui.interact(save_r, egui::Id::unique("hdr-creator-save"), Sense::click());
     app.auto.add("header.creator.save", save_r, save_label);
     p.rect_filled(save_r, 6.0, if save_resp.hovered() { t.hover } else { t.control_surface });
@@ -261,7 +278,25 @@ fn show_creator_header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, t:
             app.ui.status = e;
         }
     }
-    let _ = draw_donate_pill(app, ui, &p, t, save_r.min.x - 8.0, rect.center().y);
+    draw_donate_popover(app, ui.ctx(), exp_r, t);
+}
+
+/// Toggle into or out of full Export Mode; when entering Export Mode from a vertical (9:16)
+/// sequence, automatically select the TikTok / Reels / Shorts 1080×1920 preset.
+fn toggle_export_mode(app: &mut FilmcraftApp) {
+    if app.ui.mode == Mode::Export {
+        app.ui.mode = Mode::Edit;
+        return;
+    }
+    let is_vertical = app.session.active_sequence().is_some_and(|s| s.settings.height > s.settings.width);
+    if is_vertical {
+        const VERTICAL_PRESET: &str = "TikTok / Reels / Shorts (9:16 • 1080×1920 • 60fps)";
+        if let Some(p) = app.session.export_presets.find(VERTICAL_PRESET) {
+            app.ui.export.preset = p.name;
+            app.ui.export.settings = p.settings;
+        }
+    }
+    app.ui.mode = Mode::Export;
 }
 
 fn donate_label() -> &'static str {
@@ -344,6 +379,7 @@ fn paint_heart_icon(p: &egui::Painter, center: egui::Pos2, size: f32, col: Color
     p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
 }
 
+#[allow(dead_code)]
 fn draw_donate_pill(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: &egui::Painter, t: &Tokens, right_x: f32, cy: f32) -> Rect {
     let raw = donate_label();
     let shown = raw.trim_start_matches(['♥', ' ']);

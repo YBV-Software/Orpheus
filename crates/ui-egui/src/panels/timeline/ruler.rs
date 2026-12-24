@@ -291,7 +291,15 @@ fn draw_ruler_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
         clip.line_segment([pos2(x, tick_base - h), pos2(x, tick_base)], Stroke::new(1.0, if major { t.tl_ruler_tick } else { minor_tick_col }));
         if major {
             let label = format_time(rate.tick_of(f), rate, seq.settings.drop_frame, seq.settings.display, 48000);
-            clip.text(pos2(x + 1.0, label_y), Align2::CENTER_CENTER, label, Tokens::ui(10.5), t.tl_ruler_text);
+            // Prevent clipping on the first and last ruler labels by nudging edge-adjacent text inward.
+            let (lx, align) = if x - ruler.min.x < 34.0 {
+                (x.max(ruler.min.x + 4.0), Align2::LEFT_CENTER)
+            } else if ruler.max.x - x < 34.0 {
+                (x.min(ruler.max.x - 4.0), Align2::RIGHT_CENTER)
+            } else {
+                (x + 1.0, Align2::CENTER_CENTER)
+            };
+            clip.text(pos2(lx, label_y), align, label, Tokens::ui(10.5), t.tl_ruler_text);
         }
         f += minor;
     }

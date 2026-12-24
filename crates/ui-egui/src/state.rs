@@ -560,7 +560,7 @@ impl Default for TimelineView {
             audio_track_h: 56.0,
             header_w: 182.0,
             show_thumbnails: true,
-            thumbnail_mode: ThumbnailMode::Head,
+            thumbnail_mode: ThumbnailMode::Continuous,
             show_waveforms: true,
             show_video_names: true,
             show_audio_names: true,
@@ -577,11 +577,11 @@ impl Default for TimelineView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThumbnailMode {
     /// The clip's first frame at its head.
-    #[default]
     Head,
     /// The first frame at the head and the last one at the tail.
     HeadAndTail,
     /// Frames side by side across the whole clip.
+    #[default]
     Continuous,
 }
 

@@ -765,6 +765,113 @@ fn draw_pill_tag(ui: &mut Ui, text: &str, fg: Color32, fill: Color32) -> egui::R
         .response
 }
 
+fn ai_bridge_panel(app: &mut FilmcraftApp, ui: &mut Ui, d: &SettingsDraft) {
+    let t = app.tokens;
+    let draft_port = get(&d.values, "aiBridge.port").as_u64().and_then(|v| u16::try_from(v).ok()).unwrap_or(filmcraft_engine::settings::DEFAULT_AI_BRIDGE_PORT);
+    ui.add_space(6.0);
+    ai_bridge_status_card(app, ui, &t);
+    ui.add_space(10.0);
+    ai_bridge_snippets_card(app, ui, &t, draft_port);
+}
+
+fn ai_bridge_status_card(app: &FilmcraftApp, ui: &mut Ui, t: &Tokens) {
+    let frame = Frame::new()
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.separator))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(10));
+    frame.show(ui, |ui| {
+        let status = &app.ai_bridge.status;
+        ui.horizontal(|ui| {
+            let (dot_color, label) = if status.running {
+                (Color32::from_rgb(0x10, 0xB9, 0x81), format!("Bridge listening on 127.0.0.1:{}", status.port))
+            } else if let Some(ref err) = status.error {
+                (Color32::from_rgb(0xEF, 0x44, 0x44), format!("Bridge error: {err}"))
+            } else {
+                (t.text_dim, "Bridge stopped (enable above and click OK to start)".to_string())
+            };
+            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 4.5, dot_color);
+            ui.label(RichText::new(label).font(Tokens::ui(12.0)).color(t.text).strong());
+        });
+        let agents = app.ai_bridge.connected_agents();
+        ui.add_space(4.0);
+        if agents.is_empty() {
+            ui.label(RichText::new("Connected agents: none (supports multiple concurrent MCP clients)").font(Tokens::ui(11.0)).color(t.text_dim));
+        } else {
+            ui.label(RichText::new(format!("Connected agents ({}):", agents.len())).font(Tokens::ui(11.0)).color(t.text_dim));
+            ui.horizontal_wrapped(|ui| {
+                for ag in &agents {
+                    let c = crate::ghost_cursors::parse_hex_color(&ag.color).unwrap_or(Color32::from_rgb(0x3B, 0x82, 0xF6));
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 32))
+                        .stroke(Stroke::new(1.0, c))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&ag.agent_name).font(Tokens::ui(11.0)).color(t.text));
+                        });
+                }
+            });
+        }
+    });
+}
+
+fn ai_bridge_snippets_card(app: &mut FilmcraftApp, ui: &mut Ui, t: &Tokens, port: u16) {
+    ui.label(RichText::new("Universal MCP Client Setup Snippets").font(Tokens::ui(12.5)).color(t.text).strong());
+    ui.label(
+        RichText::new("Works with ANY MCP-compatible client over stdio (Antigravity, Claude Desktop, Claude Code, Cursor, Windsurf, VS Code/Cline, Codex CLI, or custom agents).")
+            .font(Tokens::ui(11.0))
+            .color(t.text_dim),
+    );
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        for (idx, name) in crate::ai_bridge::SNIPPET_TABS.iter().enumerate() {
+            let selected = app.ai_bridge.snippet_tab == idx;
+            let resp = ui.selectable_label(selected, RichText::new(*name).font(Tokens::ui(11.0)));
+            app.auto.add_response(&format!("settings.aiBridge.tab.{idx}"), &resp, name);
+            if resp.clicked() {
+                app.ai_bridge.snippet_tab = idx;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let snippet = crate::ai_bridge::setup_snippet(app.ai_bridge.snippet_tab, port);
+    Frame::new()
+        .fill(t.app_bg)
+        .stroke(Stroke::new(1.0, t.field_border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let mut text_copy = snippet.clone();
+            ui.add(
+                egui::TextEdit::multiline(&mut text_copy)
+                    .font(Tokens::mono(11.0))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(7)
+                    .interactive(true),
+            );
+        });
+    ui.add_space(4.0);
+    let now = ui.input(|i| i.time);
+    ui.horizontal(|ui| {
+        let copy_btn = ui.button(RichText::new("Copy Snippet").font(Tokens::ui(11.5)));
+        app.auto.add_response("settings.aiBridge.copySnippet", &copy_btn, "Copy Snippet");
+        if copy_btn.clicked() {
+            ui.ctx().copy_text(snippet);
+            let tab_name = crate::ai_bridge::SNIPPET_TABS.get(app.ai_bridge.snippet_tab).copied().unwrap_or("MCP");
+            app.ai_bridge.copied_notice = Some((format!("Copied {tab_name} snippet to clipboard"), now));
+        }
+        if let Some((msg, at)) = &app.ai_bridge.copied_notice {
+            if now - *at < 3.0 {
+                ui.label(RichText::new(msg).font(Tokens::ui(11.0)).color(Color32::from_rgb(0x10, 0xB9, 0x81)));
+            } else {
+                app.ai_bridge.copied_notice = None;
+            }
+        }
+    });
+}
+
 fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -843,18 +950,27 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
             let size_bytes = installed_path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or_else(|| kind.approx_bytes());
             let (lvl, rec_for_specs) = model_readiness_for_specs(kind, gpu.as_ref(), ram_mb);
             let (lvl_fg, lvl_fill, lvl_tag) = readiness_colors(lvl, dark);
+            let row_w = ui.available_width().max(320.0);
+            let right_w = 248.0_f32.min(row_w * 0.48);
+            let left_w = (row_w - right_w - 10.0).max(120.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{} (~{})", crate::i18n::t(kind.label()), mb(size_bytes))).color(tt.text));
-                if rec_for_specs {
-                    draw_pill_tag(
-                        ui,
-                        tl!("Recommended for your specs"),
-                        if dark { Color32::from_rgb(0x60, 0xA5, 0xFA) } else { Color32::from_rgb(0x1D, 0x4E, 0xD8) },
-                        Color32::from_rgba_unmultiplied(0x2F, 0x6F, 0xED, if dark { 34 } else { 42 }),
-                    );
-                }
-                draw_pill_tag(ui, lvl_tag, lvl_fg, lvl_fill);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // Left column: model name + size + optional Recommended badge, bounded so it never collides with right controls.
+                ui.allocate_ui_with_layout(vec2(left_w, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_max_width(left_w);
+                    ui.add(egui::Label::new(egui::RichText::new(format!("{} (~{})", crate::i18n::t(kind.label()), mb(size_bytes))).color(tt.text)).truncate());
+                    if rec_for_specs && ui.available_width() > 96.0 {
+                        draw_pill_tag(
+                            ui,
+                            tl!("Recommended for your specs"),
+                            if dark { Color32::from_rgb(0x60, 0xA5, 0xFA) } else { Color32::from_rgb(0x1D, 0x4E, 0xD8) },
+                            Color32::from_rgba_unmultiplied(0x2F, 0x6F, 0xED, if dark { 34 } else { 42 }),
+                        );
+                    }
+                });
+                // Right column: Delete/Download button, Ready offline status, and readiness pill with explicit spacing.
+                ui.allocate_ui_with_layout(vec2(right_w, 22.0), Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if installed {
                         let del_btn = ui.small_button(tl!("Delete"));
                         app.auto.add(&format!("settings.aiModels.delete.{}", kind.as_id()), del_btn.rect, tl!("Delete"));
@@ -872,8 +988,10 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
                         }
                         ui.label(egui::RichText::new(tl!("Not downloaded")).small().color(tt.text_dim));
                     }
+                    draw_pill_tag(ui, lvl_tag, lvl_fg, lvl_fill);
                 });
             });
+            ui.add_space(2.0);
         }
         ui.add_space(4.0);
         ui.separator();
@@ -881,18 +999,28 @@ fn ai_models_panel(app: &mut FilmcraftApp, ui: &mut Ui) {
         for wm in WHISPER_MODELS {
             let (lvl, rec_for_specs) = whisper_tier_readiness_for_specs(wm.id, gpu.as_ref(), ram_mb);
             let (lvl_fg, lvl_fill, lvl_tag) = readiness_colors(lvl, dark);
+            let row_w = ui.available_width().max(320.0);
+            let right_w = 110.0;
+            let left_w = (row_w - right_w - 10.0).max(160.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("Whisper {} (~{} MB)", crate::i18n::t(wm.label), wm.approx_mb)).color(tt.text));
-                if rec_for_specs {
-                    draw_pill_tag(
-                        ui,
-                        tl!("Recommended for your specs"),
-                        if dark { Color32::from_rgb(0x60, 0xA5, 0xFA) } else { Color32::from_rgb(0x1D, 0x4E, 0xD8) },
-                        Color32::from_rgba_unmultiplied(0x2F, 0x6F, 0xED, if dark { 34 } else { 42 }),
-                    );
-                }
-                draw_pill_tag(ui, lvl_tag, lvl_fg, lvl_fill);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.allocate_ui_with_layout(vec2(left_w, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_max_width(left_w);
+                    ui.add(egui::Label::new(egui::RichText::new(format!("Whisper {} (~{} MB)", crate::i18n::t(wm.label), wm.approx_mb)).color(tt.text)).truncate());
+                    if rec_for_specs && ui.available_width() > 96.0 {
+                        draw_pill_tag(
+                            ui,
+                            tl!("Recommended for your specs"),
+                            if dark { Color32::from_rgb(0x60, 0xA5, 0xFA) } else { Color32::from_rgb(0x1D, 0x4E, 0xD8) },
+                            Color32::from_rgba_unmultiplied(0x2F, 0x6F, 0xED, if dark { 34 } else { 42 }),
+                        );
+                    }
+                });
+                ui.allocate_ui_with_layout(vec2(right_w, 22.0), Layout::right_to_left(Align::Center), |ui| {
+                    draw_pill_tag(ui, lvl_tag, lvl_fg, lvl_fill);
+                });
             });
+            ui.add_space(2.0);
         }
         ui.add_space(6.0);
         if let Some(job_id) = app.ui.ai_tools.ai_models_download_job
@@ -991,6 +1119,7 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
         "appearanceModes" => appearance_modes(app, ui, d),
         "labelPresets" => label_presets(app, ui, d),
         "aiModelsPanel" => ai_models_panel(app, ui),
+        "aiBridgePanel" => ai_bridge_panel(app, ui, d),
         "updatesPanel" => crate::updates_ui::draw_settings_updates_section(app, ui),
         "autoSaveStatus" => {
             let status = app.session.execute("file.autoSaveStatus", json!({})).unwrap_or_default();

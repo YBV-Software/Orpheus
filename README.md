@@ -205,7 +205,7 @@ Import merges the document's bins, media and sequences into your project as one 
 
 ## Built for agents
 
-Every menu item, button, slider and drag in Orpheus is a **command** with an id, typed parameters and an enabled state. There are more than 650 engine commands (`filmcraft-cli commands` lists them), with more commands continuously added. The UI, the CLI, a JSON control channel and an **MCP server** all dispatch the same commands, so Claude or any agent can cut, trim, grade, mix and export exactly the way a person does. The UI can also be driven at the level of mouse and keyboard: every widget has an automation id, and agents can click, drag, type and take screenshots.
+Every menu item, button, slider and drag in Orpheus is a **command** with an id, typed parameters and an enabled state. There are more than 650 engine commands (`filmcraft-cli commands` lists them), with more commands continuously added. The UI, the CLI, a JSON control channel and the standalone **`orpheus-mcp`** stdio JSON-RPC server (paired with the compact floating **AI Bridge** popover) all dispatch the same commands, so Antigravity (`~/.gemini/config/mcp_config.json`), Claude Desktop, Cursor, or any MCP agent can cut, trim, subtitle, grade, mix and export—even while Orpheus is unfocused—exactly the way a person does. The UI can also be driven at the level of mouse and keyboard: every widget has an automation id, and agents can click, drag, type and take screenshots.
 
 ```jsonc
 // over the control channel (JSON lines on TCP) or as MCP tool calls
@@ -237,6 +237,7 @@ cargo run --release -p filmcraft                           # the desktop app, wi
 cargo run --release -p filmcraft -- --control 9876         # plus the JSON-lines control server
 cargo run --release -p filmcraft-cli -- commands           # list every engine command
 cargo run --release -p filmcraft-cli -- mcp                # MCP server (headless)
+cargo run --release -p orpheus-mcp                         # Standalone AI Bridge MCP server (stdio)
 ```
 
 Japanese text in the interface and in titles comes from [craft-fonts](https://github.com/storytold/craft-fonts), an optional build input (release builds always include it; without it Orpheus uses its own and the system's fonts):
