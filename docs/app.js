@@ -697,11 +697,17 @@
     targets.forEach((target) => observer.observe(target));
   }
 
+  function initContact() {
+    const copyEmailBtn = document.getElementById("copy-contact-email-btn");
+    wireCopyButton(copyEmailBtn, "Copy", "Copied!");
+  }
+
   // =========================================================================
   // Bootstrap
   // =========================================================================
   initDonations();
   initTrustDrawer();
+  initContact();
   initShowcase();
   initWhatsNew();
   initScrollProgress();
